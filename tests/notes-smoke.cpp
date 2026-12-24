@@ -250,7 +250,41 @@ bool checkSidecar(QString &error) {
   return true;
 }
 
-bool checkOutputs(QString &error) {
+/// Long, multi-line and high-density notes, below a narrow picture.
+bool checkNotesBelow(const QString &outputRoot, QString &error) {
+  CaptureData capture = notesCapture();
+  capture.monitor.scale = 2;
+  capture.previewSize = {200, 150};
+  capture.monitor.geometry = {0, 0, 200, 150};
+  capture.source = capture.source.scaled(400, 300);
+  Annotation first;
+  first.kind = Annotation::Kind::Rectangle;
+  first.start = {60, 50};
+  first.end = {150, 100};
+  first.number = 1;
+  first.note = QStringLiteral("Эта подпись не помещается в одну строку и "
+                              "переносится по словам\nsecond line");
+  Annotation second = first;
+  second.number = 2;
+  second.note = QString(90, QLatin1Char('w'));
+  Annotation silent = first;
+  silent.number = 3;
+  silent.note.clear();
+  const QImage plain = renderCapture(capture, {0, 0, 200, 150}, {first},
+                                     BackgroundStyle::None, false);
+  if (appendNotes(capture, plain, {silent}) != plain) {
+    error = QStringLiteral("A picture without notes was changed");
+    return false;
+  }
+  const QImage noted = appendNotes(capture, plain, {second, silent, first});
+  if (noted.width() != 640 || noted.height() <= plain.height() + 200) {
+    error = QStringLiteral("Notes below a narrow picture have a wrong size");
+    return false;
+  }
+  return noted.save(outputRoot + QStringLiteral("-notes-narrow.png"));
+}
+
+bool checkOutputs(const QString &outputRoot, QString &error) {
   const QTemporaryDir directory;
   const auto script = [&](const QString &name, const QByteArray &body) {
     QFile file(directory.filePath(name));
@@ -287,10 +321,13 @@ bool checkOutputs(QString &error) {
     Qt::Key key;
     Qt::KeyboardModifiers modifiers;
     bool image;
+    bool below;
   };
   for (const Case &output :
-       {Case{Qt::Key_Return, Qt::NoModifier, true},
-        Case{Qt::Key_C, Qt::ControlModifier | Qt::ShiftModifier, false}}) {
+       {Case{Qt::Key_Return, Qt::NoModifier, true, false},
+        Case{Qt::Key_Return, Qt::ControlModifier, true, true},
+        Case{Qt::Key_C, Qt::ControlModifier | Qt::ShiftModifier, false,
+             false}}) {
     const QTemporaryDir saved;
     qputenv("OMASNAP_SCREENSHOT_DIR", QFile::encodeName(saved.path()));
     CaptureEditor editor(notesCapture(), Mode::File);
@@ -299,11 +336,11 @@ bool checkOutputs(QString &error) {
     if (!drawNoted(editor, error))
       return false;
     // What is still being typed belongs to the output. Enter keeps the note
-    // and only the next one finishes; Ctrl+Shift+C does both at once.
+    // and only the next one finishes; the others do both at once.
     QPlainTextEdit *field = editor.noteEditorForTest();
     QTest::keyClicks(field, QStringLiteral("why"));
     QTest::keyClick(field, output.key, output.modifiers);
-    if (output.image)
+    if (output.modifiers == Qt::NoModifier)
       QTest::keyClick(&editor, output.key, output.modifiers);
     editor.waitForExport();
     const QStringList files =
@@ -323,7 +360,18 @@ bool checkOutputs(QString &error) {
                       std::min<qsizetype>(text.size(), 300))));
       return false;
     }
-    QTest::qWait(0);
+    const QImage picture(saved.filePath(files.first()));
+    const QImage plain = editor.renderCurrentOutput();
+    if (picture.width() != plain.width() ||
+        (picture.height() > plain.height()) != output.below ||
+        picture.copy(plain.rect()).convertToFormat(QImage::Format_RGB32) !=
+            plain.convertToFormat(QImage::Format_RGB32)) {
+      error = QStringLiteral("The saved picture has the wrong content");
+      return false;
+    }
+    if (output.below && !picture.save(outputRoot +
+                                      QStringLiteral("-notes-below.png")))
+      return false;
     setStateMarker(QStringLiteral("notes-on"), false);
     finishSavingStateMarkers();
   }
@@ -337,5 +385,6 @@ bool runNotesSmoke(const QString &outputRoot, QString &error) {
     finishSavingStateMarkers();
   });
   return checkSidecar(error) && checkNumbers(outputRoot, error) &&
-         checkRepaint(error) && checkOutputs(error);
+         checkRepaint(error) && checkNotesBelow(outputRoot, error) &&
+         checkOutputs(outputRoot, error);
 }

@@ -117,6 +117,11 @@ void drawToolbarIcon(QPainter &painter, const QRectF &bounds,
     painter.drawLine(QPointF(14.5, 8), QPointF(21, 8));
     painter.drawLine(QPointF(4, 16), QPointF(21, 16));
     painter.drawLine(QPointF(4, 20.5), QPointF(15, 20.5));
+  } else if (action == QStringLiteral("both-notes")) {
+    // A picture with lines of text below it.
+    painter.drawRoundedRect(QRectF(4, 3, 16, 10), 2, 2);
+    painter.drawLine(QPointF(4, 17), QPointF(20, 17));
+    painter.drawLine(QPointF(4, 21), QPointF(14, 21));
   } else if (action == QStringLiteral("copy-text")) {
     painter.drawRoundedRect(QRectF(4, 3, 16, 18), 2, 2);
     painter.drawLine(QPointF(8, 8), QPointF(16, 8));

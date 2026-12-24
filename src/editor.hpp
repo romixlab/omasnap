@@ -190,6 +190,8 @@ private:
     Save,
     Both,
     CopyAndPreview,
+    /// Both, with the notes also listed below the image.
+    Noted,
     /// Saves, and copies the path and the notes without the image.
     Text
   };

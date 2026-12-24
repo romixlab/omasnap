@@ -163,10 +163,10 @@ namespace {
 constexpr std::array<qreal, 3> kTextSizes{2.0, 5.0, 9.0};
 constexpr std::array<const char *, 3> kTextSizeNames{"S", "M", "L"};
 constexpr qreal kToolbarWidth = 840;
-/// Every button but the wider Copy + Save. 23 of them, their 2.5px gaps and the
+/// Every button but the wider Copy + Save. 24 of them, their 2.5px gaps and the
 /// three group gaps fill the 840px envelope, which the canvas fit geometry is
 /// derived from: a new button narrows the others rather than widening the bar.
-constexpr qreal kToolbarButtonWidth = 32.4;
+constexpr qreal kToolbarButtonWidth = 30.9;
 // Toolbar row to the top of the image below it.
 constexpr qreal kToolbarImageGap = 18.0;
 // Preserve the editor's established top inset without capture-mode chrome.
@@ -2797,6 +2797,8 @@ CaptureEditor::toolbarButtons(QVector<qreal> *groupDividers,
   add(kToolbarButtonWidth, QStringLiteral("copy-text"), {},
       QStringLiteral("Save, copy path and notes · Ctrl+Shift+C"));
   add(kToolbarButtonWidth + 4, QStringLiteral("both"), {}, QStringLiteral("Copy and save · Enter"));
+  add(kToolbarButtonWidth, QStringLiteral("both-notes"), {},
+      QStringLiteral("Copy and save with the notes in the picture · Ctrl+Enter"));
   add(kToolbarButtonWidth, QStringLiteral("save"), {}, QStringLiteral("Save only · Ctrl+S"));
   add(kToolbarButtonWidth, QStringLiteral("close"), {}, QStringLiteral("Close · Esc"));
 
@@ -4372,9 +4374,11 @@ void CaptureEditor::finish(OutputMode mode) {
       if (!workingSource.isEmpty())
         QFile::remove(workingSource);
     };
-    const QImage image = renderCapture(captureCopy, selection, annotations,
-                                       background, imageShadow,
-                                       canvasBoundary, backdrop);
+    QImage image = renderCapture(captureCopy, selection, annotations,
+                                 background, imageShadow, canvasBoundary,
+                                 backdrop);
+    if (mode == OutputMode::Noted)
+      image = appendNotes(captureCopy, image, annotations);
     const auto retainAfterOutput = qScopeGuard([&] {
       startupTimingMark("capture output ready");
       completion.addResult(result);
@@ -4412,7 +4416,7 @@ void CaptureEditor::finish(OutputMode mode) {
     // Save before copying, so the copy can carry the path of the saved file.
     const bool save =
         mode == OutputMode::Save || mode == OutputMode::Both ||
-        mode == OutputMode::Text || autosave;
+        mode == OutputMode::Noted || mode == OutputMode::Text || autosave;
     if (save) {
       result.saved = moveSnapshotToScreenshots(exportPath, error, appSlug);
       if (result.saved.isEmpty()) {
@@ -4607,6 +4611,8 @@ void CaptureEditor::handleToolbar(const QString &action) {
     toggleNotes();
   else if (action == QStringLiteral("both"))
     finish(OutputMode::Both);
+  else if (action == QStringLiteral("both-notes"))
+    finish(OutputMode::Noted);
   else if (action == QStringLiteral("save"))
     finish(OutputMode::Save);
   else if (action == QStringLiteral("close"))
@@ -4861,6 +4867,11 @@ void CaptureEditor::keyPressEvent(QKeyEvent *event) {
     return;
   } else if (event->matches(QKeySequence::Save)) {
     finish(OutputMode::Save);
+    return;
+  } else if ((event->key() == Qt::Key_Return ||
+              event->key() == Qt::Key_Enter) &&
+             event->modifiers().testFlag(Qt::ControlModifier)) {
+    finish(OutputMode::Noted);
     return;
   } else if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
     // Enter on a selected label reopens it for editing; anywhere else it
@@ -7625,6 +7636,7 @@ QVector<QPair<QString, QString>> editorHotkeyEntries() {
           {QStringLiteral("Ctrl+Z"), QStringLiteral("Undo")},
           {QStringLiteral("Ctrl+Shift+Z"), QStringLiteral("Redo")},
           {QStringLiteral("Enter"), QStringLiteral("Copy + save")},
+          {QStringLiteral("Ctrl+Enter"), QStringLiteral("Same, notes in picture")},
           {QStringLiteral("Ctrl+C"), QStringLiteral("Copy only")},
           {QStringLiteral("Ctrl+S"), QStringLiteral("Save only")},
           {QStringLiteral("Ctrl+Shift+S"), QStringLiteral("Save As…")},

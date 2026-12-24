@@ -9,6 +9,7 @@
 #include "recent-snaps.hpp"
 #include "stroke-smoothing.hpp"
 #include "output-config.hpp"
+#include "overlay-chrome.hpp"
 #include "startup-timing.hpp"
 
 #include <QBuffer>
@@ -1783,6 +1784,74 @@ QImage renderCapture(const CaptureData &capture, const QRectF &selection,
   return output;
 }
 
+QImage appendNotes(const CaptureData &capture, const QImage &image,
+                   const QVector<Annotation> &annotations) {
+  constexpr qreal pad = 14.0;
+  constexpr qreal textLeft = 50.0;
+  // A narrow capture gets a list wide enough to read.
+  constexpr qreal minimumWidth = 320.0;
+  constexpr qreal markerHeight = 24.0;
+  QVector<Annotation> noted;
+  for (const Annotation &annotation : annotations) {
+    if (annotation.number > 0 && !annotation.note.isEmpty())
+      noted.push_back(annotation);
+  }
+  if (image.isNull() || noted.isEmpty())
+    return image;
+  std::ranges::sort(noted, {}, &Annotation::number);
+
+  const QSizeF scale = captureOutputScale(capture);
+  const qreal width =
+      std::max(minimumWidth, image.width() / scale.width());
+  const QFont font = chromeFont(15);
+  // Only a word too long for a line of its own is broken inside.
+  QTextOption wrap;
+  wrap.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+  const QFontMetricsF metrics(font);
+  QImage measured(1, 1, QImage::Format_ARGB32_Premultiplied);
+  QPainter measure(&measured);
+  measure.setFont(font);
+  const qreal textWidth = width - textLeft - pad;
+  QVector<QRectF> rows;
+  qreal bottom = pad;
+  for (const Annotation &annotation : std::as_const(noted)) {
+    const qreal height =
+        measure.boundingRect(QRectF(0, 0, textWidth, 1e6), annotation.note, wrap)
+            .height();
+    rows.push_back({textLeft, bottom, textWidth, std::ceil(height)});
+    bottom += std::max(markerHeight, std::ceil(height)) + 8.0;
+  }
+  measure.end();
+  bottom += pad - 8.0;
+
+  QImage output(std::max(image.width(), qCeil(width * scale.width())),
+                image.height() + qCeil(bottom * scale.height()),
+                QImage::Format_ARGB32_Premultiplied);
+  output.fill(Qt::transparent);
+  QPainter painter(&output);
+  painter.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
+  painter.drawImage(0, 0, image);
+  painter.fillRect(0, image.height(), output.width(),
+                   output.height() - image.height(), Qt::white);
+  painter.translate(0, image.height());
+  painter.scale(scale.width(), scale.height());
+  for (qsizetype row = 0; row < rows.size(); ++row) {
+    Annotation marker = noted.at(row);
+    marker.kind = Annotation::Kind::Marker;
+    marker.size = 4.0;
+    marker.color.setAlpha(255);
+    // The number sits level with the first line of its note.
+    marker.start = {pad + markerHeight / 2.0,
+                    rows.at(row).top() + metrics.height() / 2.0};
+    paintAnnotation(painter, marker);
+    painter.setFont(font);
+    painter.setPen(QColor(QStringLiteral("#1c1f24")));
+    painter.drawText(rows.at(row), marker.note, wrap);
+  }
+  painter.end();
+  setPngLogicalSize(output, renderedCaptureLogicalSize(capture, output.size()));
+  return output;
+}
 QSize renderedCaptureLogicalSize(const CaptureData &capture,
                                  const QSize &renderedSize) {
   if (renderedSize.isEmpty() || capture.source.isNull() ||

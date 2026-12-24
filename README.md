@@ -480,6 +480,7 @@ region after changing the display layout.
 | `Ctrl+Z` | Undo |
 | `Ctrl+Shift+Z`, `Ctrl+Y` | Redo |
 | `Ctrl+C` | Copy PNG only |
+| `Ctrl+Enter` | Like `Enter`, with the numbered notes also listed below the picture |
 | `Ctrl+Shift+C` | Save, and copy the path and the notes as text, without the picture |
 | `Ctrl+S` | Save PNG only |
 | `Ctrl+Shift+S` | Save As: choose a PNG destination (`.png` is added when omitted; other formats are rejected) |

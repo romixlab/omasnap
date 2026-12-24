@@ -232,6 +232,10 @@ inline constexpr qreal kMinimumTextWrapWidth = 48.0;
 int renumberAnnotations(QVector<Annotation> &annotations);
 /** The written notes as lines of text ("2. make this wider"), by number. */
 [[nodiscard]] QString annotationNotesText(const QVector<Annotation> &annotations);
+/** A rendered capture with its written notes listed below it. Without notes it
+ *  is the image as it was. */
+[[nodiscard]] QImage appendNotes(const CaptureData &capture, const QImage &image,
+                                 const QVector<Annotation> &annotations);
 /**
  * Pixel-aligned annotation space selected by `boundaryMode`. Grow contains
  * every painted extent, Frame stops at the normal backdrop frame, and Image
