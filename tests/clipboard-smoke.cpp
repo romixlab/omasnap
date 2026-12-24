@@ -93,6 +93,9 @@ bool makePipe(int fds[2], QString &error) {
   const int flags = ::fcntl(fds[0], F_GETFL, 0);
   if (flags >= 0)
     static_cast<void>(::fcntl(fds[0], F_SETFL, flags | O_NONBLOCK));
+  // The default is 16 pages, which is 256 KiB where pages are 16 KiB (Apple
+  // Silicon) and would swallow the payloads that must fill a pipe here.
+  static_cast<void>(::fcntl(fds[1], F_SETPIPE_SZ, 65536));
   return true;
 }
 
