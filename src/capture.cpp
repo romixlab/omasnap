@@ -225,6 +225,84 @@ QRectF annotationPaintedBounds(const Annotation &annotation) {
   return bounds.adjusted(-extent, -extent, extent, extent);
 }
 
+bool annotationHasBadge(const Annotation &annotation) {
+  return annotation.number > 0 && annotation.kind != Annotation::Kind::Marker;
+}
+
+Annotation annotationBadge(const Annotation &annotation, const QRectF &canvas) {
+  Annotation badge;
+  badge.kind = Annotation::Kind::Marker;
+  badge.number = annotation.number;
+  badge.color = annotation.color;
+  badge.color.setAlpha(255);
+  const qreal radius = annotationPaintedBounds(badge).width() / 2.0;
+  // A line starts at its tail and the badge goes behind it; a shape has it
+  // outside its top left corner. Neither covers what the layer points at.
+  QLineF away;
+  switch (annotation.kind) {
+  case Annotation::Kind::Arrow:
+  case Annotation::Kind::Line:
+    away = {annotation.start, annotation.start * 2.0 - annotation.end};
+    break;
+  case Annotation::Kind::Freehand:
+  case Annotation::Kind::Highlighter:
+    if (!annotation.points.isEmpty()) {
+      const QPointF first = annotation.points.constFirst();
+      const QPointF near =
+          annotation.points.at(std::min<qsizetype>(8, annotation.points.size() - 1));
+      away = {first, first * 2.0 - near};
+    }
+    break;
+  default: {
+    const QRectF box = QRectF(annotation.start, annotation.end).normalized();
+    QPointF corner = box.topLeft();
+    if (annotation.kind == Annotation::Kind::Ellipse)
+      corner += QPointF(box.width(), box.height()) * 0.146;
+    away = {corner, corner - QPointF(1.0, 1.0)};
+  }
+  }
+  if (away.length() < 0.01)
+    away.setP2(away.p1() - QPointF(1.0, 1.0));
+  away.setLength(radius);
+  const QRectF room = canvas.adjusted(radius, radius, -radius, -radius);
+  badge.start = away.p2();
+  if (room.isValid())
+    badge.start = {std::clamp(badge.start.x(), room.left(), room.right()),
+                   std::clamp(badge.start.y(), room.top(), room.bottom())};
+  return badge;
+}
+
+int renumberAnnotations(QVector<Annotation> &annotations) {
+  QVector<Annotation *> numbered;
+  for (Annotation &annotation : annotations) {
+    if (annotation.kind == Annotation::Kind::Marker || annotation.number > 0)
+      numbered.push_back(&annotation);
+  }
+  // Picking a layer up moves it to the end of the list; its id stays.
+  std::ranges::stable_sort(numbered, {}, &Annotation::id);
+  int next = 1;
+  for (Annotation *annotation : std::as_const(numbered))
+    annotation->number = next++;
+  return next;
+}
+
+QString annotationNotesText(const QVector<Annotation> &annotations) {
+  QVector<const Annotation *> written;
+  for (const Annotation &annotation : annotations) {
+    if (annotation.number > 0 && !annotation.note.isEmpty())
+      written.push_back(&annotation);
+  }
+  std::ranges::sort(written, {}, &Annotation::number);
+  QStringList lines;
+  for (const Annotation *annotation : std::as_const(written)) {
+    QString note = annotation->note;
+    note.replace(QLatin1Char('\n'), QStringLiteral("\n   "));
+    lines.push_back(
+        QStringLiteral("%1. ").arg(annotation->number) + note);
+  }
+  return lines.join(QLatin1Char('\n'));
+}
+
 QRectF captureCanvasRect(const QSizeF &sourceFrameSize,
                          const QVector<Annotation> &annotations,
                          CanvasBoundaryMode boundaryMode) {
@@ -1285,7 +1363,7 @@ void paintDefaultLayer(QPainter &painter, const QImage &redacted,
                        const QRectF &logicalBounds,
                        const QVector<Annotation> &annotations,
                        qreal arrowDisplayScale, const QRectF &sourceRect,
-                       const QPoint &sourceOrigin) {
+                       const QPoint &sourceOrigin, const QRectF &canvas) {
   paintSpotlights(painter, redacted, logicalBounds,
                   sourceRect.isNull() ? QRectF(redacted.rect()) : sourceRect,
                   annotations, sourceOrigin);
@@ -1306,6 +1384,13 @@ void paintDefaultLayer(QPainter &painter, const QImage &redacted,
   passOver([](Annotation::Kind kind) { return kind == Annotation::Kind::Text; });
   passOver(
       [](Annotation::Kind kind) { return kind == Annotation::Kind::Marker; });
+  for (const Annotation &annotation : annotations) {
+    if (annotationHasBadge(annotation))
+      paintAnnotation(painter,
+                      annotationBadge(annotation,
+                                      canvas.isNull() ? logicalBounds : canvas),
+                      arrowDisplayScale);
+  }
 }
 
 void paintCaptureBackground(QPainter &painter, const QRectF &bounds,
@@ -1637,7 +1722,8 @@ QImage renderCapture(const CaptureData &capture, const QRectF &selection,
     layerPainter.translate(growLeft, growTop);
     layerPainter.scale(scaleX, scaleY);
     layerPainter.setClipRect(canvas);
-    paintDefaultLayer(layerPainter, layerSource, layerBounds, annotations);
+    paintDefaultLayer(layerPainter, layerSource, layerBounds, annotations, 1.0,
+                      {}, {}, canvas);
     layerPainter.end();
     setPngLogicalSize(output, renderedCaptureLogicalSize(capture, output.size()));
     return output;
@@ -2426,6 +2512,8 @@ QJsonObject annotationToJson(const Annotation &annotation) {
                   textFontStyleName(annotation.textFont));
   if (annotation.number > 0)
     object.insert(QStringLiteral("number"), annotation.number);
+  if (!annotation.note.isEmpty())
+    object.insert(QStringLiteral("note"), annotation.note);
   if (!annotation.points.isEmpty()) {
     QJsonArray points;
     for (const QPointF &point : annotation.points)
@@ -2494,6 +2582,7 @@ bool annotationFromJson(const QJsonObject &object, Annotation &annotation,
   annotation.textFont = textFontFromStyleName(
       object.value(QStringLiteral("textFont")).toString());
   annotation.number = object.value(QStringLiteral("number")).toInt();
+  annotation.note = object.value(QStringLiteral("note")).toString();
   annotation.points.clear();
   for (const QJsonValue point : object.value(QStringLiteral("points")).toArray())
     annotation.points.push_back(pointFromArray(point));

@@ -108,6 +108,20 @@ void drawToolbarIcon(QPainter &painter, const QRectF &bounds,
     painter.setFont(chromeFont(11, true));
     painter.drawText(QRectF(4, 4, 16, 16), Qt::AlignCenter,
                      QStringLiteral("1"));
+  } else if (action == QStringLiteral("notes")) {
+    // A number and the lines written to it.
+    painter.drawEllipse(QPointF(7, 8), 4.5, 4.5);
+    painter.setFont(chromeFont(8, true));
+    painter.drawText(QRectF(2, 3, 10, 10), Qt::AlignCenter,
+                     QStringLiteral("1"));
+    painter.drawLine(QPointF(14.5, 8), QPointF(21, 8));
+    painter.drawLine(QPointF(4, 16), QPointF(21, 16));
+    painter.drawLine(QPointF(4, 20.5), QPointF(15, 20.5));
+  } else if (action == QStringLiteral("copy-text")) {
+    painter.drawRoundedRect(QRectF(4, 3, 16, 18), 2, 2);
+    painter.drawLine(QPointF(8, 8), QPointF(16, 8));
+    painter.drawLine(QPointF(8, 12), QPointF(16, 12));
+    painter.drawLine(QPointF(8, 16), QPointF(12, 16));
   } else if (action == QStringLiteral("tool-rectangle")) {
     if (label == QStringLiteral("filled"))
       painter.setBrush(color);

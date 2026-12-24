@@ -163,15 +163,17 @@ namespace {
 constexpr std::array<qreal, 3> kTextSizes{2.0, 5.0, 9.0};
 constexpr std::array<const char *, 3> kTextSizeNames{"S", "M", "L"};
 constexpr qreal kToolbarWidth = 840;
+/// Every button but the wider Copy + Save. 23 of them, their 2.5px gaps and the
+/// three group gaps fill the 840px envelope, which the canvas fit geometry is
+/// derived from: a new button narrows the others rather than widening the bar.
+constexpr qreal kToolbarButtonWidth = 32.4;
 // Toolbar row to the top of the image below it.
 constexpr qreal kToolbarImageGap = 18.0;
 // Preserve the editor's established top inset without capture-mode chrome.
 constexpr qreal kToolbarTop = 39.0;
 /// Extra spacing between toolbar groups (history / style / tools / actions),
 /// so the row reads as clusters rather than one flat strip. Ordinary gaps are
-/// tightened from 4px to 2.5px; across the 20 gaps that exactly pays for these
-/// three 10px additions, keeping the existing 840px toolbar envelope and,
-/// crucially, the canvas fit geometry derived from its scale.
+/// tightened from 4px to 2.5px, which pays for these three 10px additions.
 constexpr qreal kToolbarGroupGap = 10;
 constexpr qreal kMinimumRedactionExtent = 5.0;
 constexpr int kBackdropDim = 143;
@@ -1113,6 +1115,7 @@ CaptureEditor::CaptureEditor(CaptureData capture, CaptureMode mode,
     loadRecents();
     startupTimingMark("recent shelf load dispatched");
   }
+  notesOn_ = stateMarkerSet(QStringLiteral("notes-on"));
   updatePointerCursor();
 }
 
@@ -1152,6 +1155,37 @@ CaptureEditor::~CaptureEditor() {
 }
 
 bool CaptureEditor::eventFilter(QObject *watched, QEvent *event) {
+  if (noteEditor_ && watched == noteEditor_) {
+    if (event->type() == QEvent::KeyPress) {
+      auto *key = static_cast<QKeyEvent *>(event);
+      const bool enter =
+          key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter;
+      const bool output =
+          (enter && key->modifiers().testFlag(Qt::ControlModifier)) ||
+          key->matches(QKeySequence::Save) ||
+          key->matches(QKeySequence::SaveAs) ||
+          (key->key() == Qt::Key_C &&
+           key->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier)) ||
+          (key->key() == Qt::Key_P && key->modifiers() == Qt::ControlModifier) ||
+          (key->key() == Qt::Key_W && key->modifiers() == Qt::MetaModifier);
+      if (output) {
+        acceptNote();
+        keyPressEvent(key);
+        return true;
+      }
+      if ((enter && !key->modifiers().testFlag(Qt::ShiftModifier)) ||
+          key->key() == Qt::Key_Escape || key->key() == Qt::Key_Tab) {
+        acceptNote();
+        return true;
+      }
+    } else if (event->type() == QEvent::FocusOut) {
+      QTimer::singleShot(0, this, [this] {
+        if (noteEditing() && !noteEditor_->hasFocus())
+          acceptNote();
+      });
+    }
+    return QWidget::eventFilter(watched, event);
+  }
   if (watched == textEditor_ && event->type() == QEvent::KeyPress) {
     auto *key = static_cast<QKeyEvent *>(event);
     if (key->matches(QKeySequence::SaveAs) ||
@@ -1743,8 +1777,9 @@ void CaptureEditor::duplicateSelectedAnnotation() {
   copy.id = 0;
   translateAnnotation(
       copy, duplicateOffset(annotationBounds(copy), canvasRect_));
-  if (copy.kind == Annotation::Kind::Marker)
+  if (copy.number > 0)
     copy.number = nextMarker_;
+  copy.note.clear();
   if (copy.kind == Annotation::Kind::Redaction) {
     // A copy must not share the original's mosaic; give it its own seed.
     copy.redactionSeed = freshRedactionSeed();
@@ -2688,46 +2723,48 @@ CaptureEditor::toolbarButtons(QVector<qreal> *groupDividers,
   };
 
   // History: undo/redo together, leading the bar.
-  add(36, QStringLiteral("undo"), {}, QStringLiteral("Undo · Ctrl+Z"));
-  add(36, QStringLiteral("redo"), {},
+  add(kToolbarButtonWidth, QStringLiteral("undo"), {}, QStringLiteral("Undo · Ctrl+Z"));
+  add(kToolbarButtonWidth, QStringLiteral("redo"), {},
       QStringLiteral("Redo · Ctrl+Shift+Z / Ctrl+Y"));
   endGroup();
 
   // Style: canvas backdrop and annotation color.
-  add(36, QStringLiteral("background"), {},
+  add(kToolbarButtonWidth, QStringLiteral("background"), {},
       QStringLiteral("Cycle backdrop · B"));
-  add(36, QStringLiteral("palette"), {}, QStringLiteral("Annotation color"),
+  add(kToolbarButtonWidth, QStringLiteral("palette"), {}, QStringLiteral("Annotation color"),
       annotationColor());
   endGroup();
 
   // Tools: everything that acts on the image via the cursor.
-  add(36, QStringLiteral("tool-select"), {},
+  add(kToolbarButtonWidth, QStringLiteral("tool-select"), {},
       QStringLiteral("Select/move · V · Ctrl+wheel zoom · outer handles crop"));
-  add(36, arrowToolAction(arrowStyle_), {},
+  add(kToolbarButtonWidth, arrowToolAction(arrowStyle_), {},
       QStringLiteral("Arrow · %1 · A cycles · Shift snaps 45° / centers "
                      "bend · Size %2 · Wheel")
           .arg(arrowStyleName(arrowStyle_))
           .arg(qRound(annotationSize_)));
-  add(36, QStringLiteral("tool-line"), {},
+  add(kToolbarButtonWidth, QStringLiteral("tool-line"), {},
       QStringLiteral("Line · L · Shift snaps 45° · Size %1 · Wheel")
           .arg(qRound(annotationSize_)));
-  add(36, QStringLiteral("tool-freehand"), {},
+  add(kToolbarButtonWidth, QStringLiteral("tool-freehand"), {},
       QStringLiteral("Freehand · F · Size %1 · Wheel · Smoothing %2/%3 · "
                      "Alt+Wheel")
           .arg(qRound(annotationSize_))
           .arg(freehandSmoothingLevel_)
           .arg(stroke::maximumSmoothingLevel));
-  add(36, QStringLiteral("tool-highlighter"), {}, highlighterTooltip());
-  add(36, QStringLiteral("tool-marker"), {},
+  add(kToolbarButtonWidth, QStringLiteral("tool-highlighter"), {}, highlighterTooltip());
+  add(kToolbarButtonWidth, QStringLiteral("tool-marker"), {},
       QStringLiteral("Number marker · C · Size %1 · Wheel")
           .arg(qRound(annotationSize_)));
+  add(kToolbarButtonWidth, QStringLiteral("notes"), {},
+      QStringLiteral("Number what you draw and add notes · N"));
   const QString fillHint = fillShapes_ ? QStringLiteral("filled") : QString();
   const bool ellipseSelected = tool_ == Tool::Ellipse;
-  add(36, ellipseSelected ? QStringLiteral("tool-ellipse")
+  add(kToolbarButtonWidth, ellipseSelected ? QStringLiteral("tool-ellipse")
                           : QStringLiteral("tool-rectangle"),
       fillHint,
       QStringLiteral("Shapes · R rectangle · E ellipse · hover for fill"));
-  add(36, QStringLiteral("tool-spotlight"), {},
+  add(kToolbarButtonWidth, QStringLiteral("tool-spotlight"), {},
       QStringLiteral("Spotlight · S · %1 · %2× · S cycles shape")
           .arg(spotlightShape_ == SpotlightShape::Ellipse
                    ? QStringLiteral("ellipse")
@@ -2735,31 +2772,33 @@ CaptureEditor::toolbarButtons(QVector<qreal> *groupDividers,
                          ? QStringLiteral("rectangle")
                          : QStringLiteral("rounded"))
           .arg(spotlightMagnification_, 0, 'f', 1));
-  add(36, QStringLiteral("tool-redact"), {},
+  add(kToolbarButtonWidth, QStringLiteral("tool-redact"), {},
       QStringLiteral("Redact · D · %1 · D again toggles")
           .arg(redactionStyleName(redactionStyle_)));
-  add(36, QStringLiteral("tool-cut"), {},
+  add(kToolbarButtonWidth, QStringLiteral("tool-cut"), {},
       cutInsertHint()
           ? QStringLiteral("Insert a band · drag across")
           : QStringLiteral("Cut out a band · X · drag across"));
-  add(36, QStringLiteral("tool-text"), {},
+  add(kToolbarButtonWidth, QStringLiteral("tool-text"), {},
       QStringLiteral("%1 text · T · %2 · %3 · T again cycles style · "
                      "Shift+T cycles font · Wheel")
           .arg(annotationTextFontName(textFont_))
           .arg(QString::fromLatin1(
               kTextSizeNames.at(static_cast<std::size_t>(textSizeIndex_))))
           .arg(textBackgroundName(textBackground_)));
-  add(36, QStringLiteral("tool-ocr"), {},
+  add(kToolbarButtonWidth, QStringLiteral("tool-ocr"), {},
       QStringLiteral("Copy all text in the image · O"));
   endGroup();
 
   // Actions: pin and finish/exit the capture.
-  add(36, QStringLiteral("pin"), {},
+  add(kToolbarButtonWidth, QStringLiteral("pin"), {},
       QStringLiteral("Keep on screen · Ctrl+P / P · Ctrl+C on the pin copies it"));
-  add(36, QStringLiteral("copy"), {}, QStringLiteral("Copy only · Ctrl+C"));
-  add(40, QStringLiteral("both"), {}, QStringLiteral("Copy and save · Enter"));
-  add(36, QStringLiteral("save"), {}, QStringLiteral("Save only · Ctrl+S"));
-  add(36, QStringLiteral("close"), {}, QStringLiteral("Close · Esc"));
+  add(kToolbarButtonWidth, QStringLiteral("copy"), {}, QStringLiteral("Copy only · Ctrl+C"));
+  add(kToolbarButtonWidth, QStringLiteral("copy-text"), {},
+      QStringLiteral("Save, copy path and notes · Ctrl+Shift+C"));
+  add(kToolbarButtonWidth + 4, QStringLiteral("both"), {}, QStringLiteral("Copy and save · Enter"));
+  add(kToolbarButtonWidth, QStringLiteral("save"), {}, QStringLiteral("Save only · Ctrl+S"));
+  add(kToolbarButtonWidth, QStringLiteral("close"), {}, QStringLiteral("Close · Esc"));
 
   if (includeSubmenus && shapeMenuOpen_) {
     const QRectF menu = shapeMenuRect();
@@ -2978,10 +3017,17 @@ void CaptureEditor::commitOp(Operation op) {
 void CaptureEditor::commitAnnotate(Annotation annotation) {
   if (annotation.id == 0)
     annotation.id = nextAnnotationId_++;
+  // Text says what it has to, and a redaction hides rather than points.
+  const bool numbered = notesOn_ && annotation.kind != Annotation::Kind::Text &&
+                        annotation.kind != Annotation::Kind::Redaction;
+  if (numbered)
+    annotation.number = nextMarker_;
   Operation op;
   op.type = Operation::Type::Annotate;
   op.annotations = {std::move(annotation)};
   commitOp(std::move(op));
+  if (numbered)
+    beginNote(static_cast<int>(annotations_.size()) - 1);
 }
 
 void CaptureEditor::commitPatch(const QVector<int> &indices) {
@@ -3178,7 +3224,6 @@ void CaptureEditor::replayLog() {
   CanvasBoundaryMode canvasBoundary = CanvasBoundaryMode::Framed;
   QVector<Annotation> annotations;
   QVector<CutOp> cuts;
-  int nextMarker = 1;
   for (int index = 0; index < opIndex_ && index < ops_.size(); ++index) {
     const Operation &op = ops_.at(index);
     switch (op.type) {
@@ -3284,12 +3329,7 @@ void CaptureEditor::replayLog() {
   if (!selection.isEmpty())
     selection_ = selection;
   refreshCanvasRect();
-  nextMarker = 1;
-  for (const Annotation &annotation : annotations_) {
-    if (annotation.kind == Annotation::Kind::Marker)
-      nextMarker = std::max(nextMarker, annotation.number + 1);
-  }
-  nextMarker_ = nextMarker;
+  nextMarker_ = renumberAnnotations(annotations_);
   selectedAnnotations_.clear();
   selectedAnnotation_ = -1;
   for (int index = 0; index < annotations_.size(); ++index) {
@@ -3976,6 +4016,103 @@ void CaptureEditor::acceptText(bool keepSelected) {
   update();
 }
 
+void CaptureEditor::toggleNotes() {
+  notesOn_ = !notesOn_;
+  setStateMarker(QStringLiteral("notes-on"), notesOn_);
+  setStatus(notesOn_ ? QStringLiteral("Notes on · whatever you draw gets a "
+                                      "number and a note · N turns off")
+                     : QStringLiteral("Notes off"));
+}
+
+int CaptureEditor::badgeAt(const QPointF &point) const {
+  for (int index = static_cast<int>(annotations_.size()) - 1; index >= 0;
+       --index) {
+    const Annotation &annotation = annotations_.at(index);
+    if (annotationHasBadge(annotation) &&
+        annotationBounds(annotationBadge(annotation, canvasRect_))
+            .contains(point))
+      return index;
+  }
+  return -1;
+}
+
+bool CaptureEditor::noteEditing() const {
+  return noteEditor_ && noteEditor_->isVisible();
+}
+
+void CaptureEditor::beginNote(int annotationIndex) {
+  if (annotationIndex < 0 || annotationIndex >= annotations_.size())
+    return;
+  if (!noteEditor_) {
+    noteEditor_ = new QPlainTextEdit(this);
+    noteEditor_->hide();
+    noteEditor_->setObjectName(QStringLiteral("note-editor"));
+    noteEditor_->setAccessibleName(QStringLiteral("Note"));
+    noteEditor_->setPlaceholderText(QStringLiteral("Note · Enter"));
+    noteEditor_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    noteEditor_->setCursor(Qt::IBeamCursor);
+    noteEditor_->setFont(chromeFont(13));
+    noteEditor_->installEventFilter(this);
+    connect(noteEditor_, &QPlainTextEdit::textChanged, this, [this] {
+      const int lines = std::clamp(
+          qRound(noteEditor_->document()->size().height()), 1, 6);
+      noteEditor_->resize(
+          noteEditor_->width(),
+          lines * QFontMetrics(noteEditor_->font()).lineSpacing() + 20);
+    });
+  }
+  const ChromeTheme &theme = chromeTheme();
+  noteEditor_->setStyleSheet(
+      QStringLiteral("QPlainTextEdit { color: %1; background: %2; "
+                     "border: 1px solid %3; border-radius: 8px; padding: 4px; }")
+          .arg(theme.foreground.name(), theme.surface.name(),
+               theme.accent.name()));
+  const Annotation annotation = annotations_.at(annotationIndex);
+  noteLayer_ = annotation.id;
+  const QRectF number = annotationBounds(
+      annotationHasBadge(annotation) ? annotationBadge(annotation, canvasRect_)
+                                     : annotation);
+  const qreal scale = editScale();
+  const QPointF corner = sourceFrameWidgetRect().topLeft();
+  const QRectF at(corner + number.topLeft() * scale, number.size() * scale);
+  constexpr int noteWidth = 280;
+  noteEditor_->resize(noteWidth, noteEditor_->height());
+  noteEditor_->setPlainText(annotation.note);
+  noteEditor_->moveCursor(QTextCursor::End);
+  // Above the number, so that the field covers neither it nor its layer.
+  qreal top = at.top() - noteEditor_->height() - 8.0;
+  if (top < 8.0)
+    top = at.bottom() + 8.0;
+  noteEditor_->move(
+      qRound(std::clamp<qreal>(at.left(), 8.0,
+                               std::max(8, width() - noteWidth - 8))),
+      qRound(std::clamp<qreal>(
+          top, 8.0, std::max(8, height() - noteEditor_->height() - 8))));
+  noteEditor_->show();
+  noteEditor_->raise();
+  noteEditor_->setFocus(Qt::OtherFocusReason);
+  setStatus(QStringLiteral("Note to %1 · Enter keeps it · Shift+Enter new line")
+                .arg(annotation.number));
+}
+
+void CaptureEditor::acceptNote() {
+  if (!noteEditing())
+    return;
+  const QString note = noteEditor_->toPlainText().trimmed();
+  noteEditor_->hide();
+  setFocus(Qt::OtherFocusReason);
+  const auto layer = std::ranges::find(annotations_, noteLayer_, &Annotation::id);
+  if (layer != annotations_.end() && layer->note != note) {
+    layer->note = note;
+    setStatus(note.isEmpty()
+                  ? QStringLiteral("Note removed")
+                  : QStringLiteral("Note %1 kept · click the number to edit")
+                        .arg(layer->number));
+    commitPatch({static_cast<int>(layer - annotations_.begin())});
+  }
+  update();
+}
+
 void CaptureEditor::selectWindowInDirection(int key) {
   int current = hoveredWindow_;
   if (current < 0)
@@ -4181,6 +4318,7 @@ void CaptureEditor::finish(OutputMode mode) {
   if (busy_ || dragging_ || configuredCustomDefaultPending_ ||
       selection_.isEmpty())
     return;
+  acceptNote();
   endNudgeRun();
   busy_ = true;
   const bool snapshotsSuppressed = suppressSnapshots_;
@@ -4273,7 +4411,8 @@ void CaptureEditor::finish(OutputMode mode) {
     }
     // Save before copying, so the copy can carry the path of the saved file.
     const bool save =
-        mode == OutputMode::Save || mode == OutputMode::Both || autosave;
+        mode == OutputMode::Save || mode == OutputMode::Both ||
+        mode == OutputMode::Text || autosave;
     if (save) {
       result.saved = moveSnapshotToScreenshots(exportPath, error, appSlug);
       if (result.saved.isEmpty()) {
@@ -4282,10 +4421,16 @@ void CaptureEditor::finish(OutputMode mode) {
         return;
       }
     }
-    if (mode == OutputMode::Copy || mode == OutputMode::Both || autosave) {
+    if (mode != OutputMode::Save) {
       pendingClipboardCopy.waitForFinished();
       const QString copied = save ? result.saved : exportPath;
-      if (!copyPngFileToClipboard(copied, error, result.saved)) {
+      QString text = result.saved;
+      if (const QString notes = annotationNotesText(annotations);
+          save && !notes.isEmpty())
+        text += QLatin1Char('\n') + notes;
+      if (!(mode == OutputMode::Text
+                ? copyTextToClipboard(text, error)
+                : copyPngFileToClipboard(copied, error, text))) {
         QFile::remove(copied);
         result.saved.clear();
         result.error = error;
@@ -4308,6 +4453,8 @@ void CaptureEditor::finish(OutputMode mode) {
       } else {
         sendCaptureNotification(mode == OutputMode::Save
                                     ? QStringLiteral("Screenshot saved")
+                                : mode == OutputMode::Text
+                                    ? QStringLiteral("Screenshot saved, path copied")
                                     : QStringLiteral("Screenshot saved and copied"),
                                 result.saved, log.recentId, launcher);
       }
@@ -4454,6 +4601,10 @@ void CaptureEditor::handleToolbar(const QString &action) {
     pinSnapshot();
   else if (action == QStringLiteral("copy"))
     finish(OutputMode::Copy);
+  else if (action == QStringLiteral("copy-text"))
+    finish(OutputMode::Text);
+  else if (action == QStringLiteral("notes"))
+    toggleNotes();
   else if (action == QStringLiteral("both"))
     finish(OutputMode::Both);
   else if (action == QStringLiteral("save"))
@@ -4494,6 +4645,14 @@ void CaptureEditor::keyPressEvent(QKeyEvent *event) {
   if (phase_ == Phase::Export || busy_) {
     event->accept();
     return;
+  }
+  if (noteEditing()) {
+    // What the note field does not take must not reach the tools under it.
+    if (event->key() != Qt::Key_Escape) {
+      event->accept();
+      return;
+    }
+    acceptNote();
   }
   const Tool toolBefore = tool_;
   const QString statusBefore = status_;
@@ -4693,6 +4852,10 @@ void CaptureEditor::keyPressEvent(QKeyEvent *event) {
   } else if (event->matches(QKeySequence::Copy)) {
     finish(OutputMode::Copy);
     return;
+  } else if (event->key() == Qt::Key_C &&
+             event->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier)) {
+    finish(OutputMode::Text);
+    return;
   } else if (event->matches(QKeySequence::SaveAs)) {
     saveAs();
     return;
@@ -4764,6 +4927,8 @@ void CaptureEditor::keyPressEvent(QKeyEvent *event) {
       cycleArrowStyle();
     else
       tool_ = Tool::Arrow;
+  } else if (event->key() == Qt::Key_N) {
+    toggleNotes();
   } else if (event->key() == Qt::Key_L) {
     tool_ = Tool::Line;
   } else if (event->key() == Qt::Key_F) {
@@ -5118,6 +5283,14 @@ QRegion CaptureEditor::liveCanvasDamage(const LiveCanvas &before,
   // differently all the way round as soon as one side moves. It is drawn
   // around what the viewport shows of the canvas, so that is what repaints.
   for (const QRectF &outlined : {before.rect, after.rect}) {
+    // A badge held in at the edge moves with it.
+    for (const Annotation &annotation : annotations_) {
+      if (annotationHasBadge(annotation))
+        damage |= QRegion(widgetRect(annotationPaintedBounds(annotationBadge(
+                                         annotation, outlined)))
+                              .adjusted(-1, -1, 1, 1)
+                              .toAlignedRect());
+    }
     const QRectF outline = widgetRect(outlined)
                                .intersected(editViewportRect())
                                .adjusted(-1, -1, 1, 1);
@@ -5236,7 +5409,17 @@ QRegion CaptureEditor::pointerMotionRegion(const QPointF &point,
   // Everything a layer repaints: its ink and, while it is selected, the dashed
   // bounds and handles around it. Ink extents are the ones that grow the
   // canvas, so a new pen cannot paint outside what gets damaged.
+  // A badge is held inside the live canvas, which is worked out only once and
+  // only when there is a badge to place.
+  std::optional<QRectF> badgeCanvas;
   const auto addLayer = [&](const Annotation &annotation, bool selected) {
+    if (annotationHasBadge(annotation)) {
+      if (!badgeCanvas)
+        badgeCanvas = liveCanvas(liveLayers(point)).rect;
+      add(widgetRect(annotationPaintedBounds(
+                         annotationBadge(annotation, *badgeCanvas)))
+              .adjusted(-1, -1, 1, 1));
+    }
     const qreal pen = annotationPenWidth(annotation) / 2.0 * scale + 1.0;
     const QRectF body = QRectF(annotation.start, annotation.end).normalized();
     const bool hollow = (annotation.kind == Annotation::Kind::Rectangle ||
@@ -5737,6 +5920,11 @@ void CaptureEditor::mouseDoubleClickEvent(QMouseEvent *event) {
       !visibleEditImageRect().contains(event->position()))
     return;
   const int index = annotationAt(toAnnotationPoint(event->position()));
+  if (index >= 0 && annotations_.at(index).kind == Annotation::Kind::Marker) {
+    beginNote(index);
+    event->accept();
+    return;
+  }
   if (index < 0 || annotations_.at(index).kind != Annotation::Kind::Text)
     return;
   selectedAnnotation_ = index;
@@ -5777,7 +5965,8 @@ void CaptureEditor::mousePressEvent(QMouseEvent *event) {
   }
   if (event->button() == Qt::MiddleButton) {
     if (phase_ == Phase::Edit && viewZoom_ > 1.0 &&
-        editViewportRect().contains(event->position()) && !textEditing()) {
+        editViewportRect().contains(event->position()) && !textEditing() &&
+        !noteEditing()) {
       panning_ = true;
       panAnchor_ = event->position();
       setCursor(Qt::ClosedHandCursor);
@@ -5845,6 +6034,10 @@ void CaptureEditor::mousePressEvent(QMouseEvent *event) {
     return;
   }
 
+  // A click beside the note field keeps the note and does its own work too, so
+  // the next layer can be drawn straight away.
+  acceptNote();
+
   // Clicking away keeps whatever was typed; Enter belongs to multiline text.
   if (textEditing()) {
     const bool committed = !textEditor_->toPlainText().trimmed().isEmpty();
@@ -5862,6 +6055,13 @@ void CaptureEditor::mousePressEvent(QMouseEvent *event) {
   for (const ToolbarButton &button : toolbarButtons()) {
     if (button.rect.contains(cursor_)) {
       handleToolbar(button.action);
+      return;
+    }
+  }
+  if (editViewportRect().contains(cursor_)) {
+    if (const int badge = badgeAt(toUnclampedAnnotationPoint(cursor_));
+        badge >= 0) {
+      beginNote(badge);
       return;
     }
   }
@@ -6444,7 +6644,7 @@ void CaptureEditor::wheelEvent(QWheelEvent *event) {
     QWidget::wheelEvent(event);
     return;
   }
-  if (textEditing()) {
+  if (textEditing() || noteEditing()) {
     // The draft widget is laid out for the view it opened in; a zoom or pan
     // under it would leave the text adrift mid-edit. The view holds still
     // until the text commits.
@@ -7412,6 +7612,7 @@ QVector<QPair<QString, QString>> editorHotkeyEntries() {
           {QStringLiteral("L"), QStringLiteral("Line")},
           {QStringLiteral("F / H"), QStringLiteral("Freehand / Highlighter")},
           {QStringLiteral("C"), QStringLiteral("Marker")},
+          {QStringLiteral("N"), QStringLiteral("Numbered notes")},
           {QStringLiteral("R / E"), QStringLiteral("Rectangle / Ellipse")},
           {QStringLiteral("X"), QStringLiteral("Cut out a band · Ctrl inserts")},
           {QStringLiteral("T"), QStringLiteral("Text")},
@@ -7655,7 +7856,7 @@ void CaptureEditor::paintEdit(QPainter &painter) {
   if (!defaultLayerSource.isNull()) {
     paintDefaultLayer(painter, defaultLayerSource, defaultLayerBounds,
                       defaultAnnotations, editScale(), defaultLayerSourceRect,
-                      defaultLayerSourceOrigin);
+                      defaultLayerSourceOrigin, canvas.rect);
   } else {
     for (const Annotation &annotation : defaultAnnotations)
       paintAnnotation(painter, annotation, editScale());
@@ -7935,6 +8136,7 @@ void CaptureEditor::paintEdit(QPainter &painter) {
         (button.action == QStringLiteral("shape-ellipse") &&
          tool_ == Tool::Ellipse) ||
         (button.action == QStringLiteral("shape-fill") && fillShapes_) ||
+        (button.action == QStringLiteral("notes") && notesOn_) ||
         (button.action == QStringLiteral("background") && hasBackground) ||
         (button.action == QStringLiteral("palette") && colorPaletteOpen_) ||
         (button.action == QStringLiteral("custom-color") &&

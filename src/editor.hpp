@@ -185,7 +185,14 @@ public:
 
 private:
   enum class Phase { Select, Export, Edit };
-  enum class OutputMode { Copy, Save, Both, CopyAndPreview };
+  enum class OutputMode {
+    Copy,
+    Save,
+    Both,
+    CopyAndPreview,
+    /// Saves, and copies the path and the notes without the image.
+    Text
+  };
   enum class HighlighterMode { Snap, Normal };
 public:
   enum class Interaction {
@@ -292,6 +299,9 @@ private:
                       const QPointF &point, const QRectF &original);
 public:
   /// Number of annotation layers. Test accessor.
+  [[nodiscard]] QPlainTextEdit *noteEditorForTest() const {
+    return noteEditing() ? noteEditor_ : nullptr;
+  }
   [[nodiscard]] int annotationCountForTest() const {
     return static_cast<int>(annotations_.size());
   }
@@ -571,6 +581,15 @@ private:
   /// Commits what is in the inline editor. `keepSelected` leaves the text
   /// layer selected afterwards (Esc), so Backspace or Del can remove it.
   void acceptText(bool keepSelected = false);
+  /// With notes on, every layer drawn is numbered and asks for its note.
+  void toggleNotes();
+  /// The numbered layer whose badge is under `point`, or -1.
+  [[nodiscard]] int badgeAt(const QPointF &point) const;
+  /// Opens the note field beside the number of a layer.
+  void beginNote(int annotationIndex);
+  /// Puts what is in the note field on its layer and closes the field.
+  void acceptNote();
+  [[nodiscard]] bool noteEditing() const;
   void applyCustomColor(const QPointF &position);
   void applyEditState(const EditState &state);
   void cancelActiveDragForHistory();
@@ -958,6 +977,9 @@ private:
   QuickOutputMode captureOutputBeforeEdit_ = QuickOutputMode::CopyAndPreview;
   QString status_ = QStringLiteral("Drag to select an area");
   InlineTextEdit *textEditor_ = nullptr;
+  QPlainTextEdit *noteEditor_ = nullptr;
+  quint64 noteLayer_ = 0;
+  bool notesOn_ = false;
   QPointF textPoint_;
   QVector<Annotation> originalSelectedAnnotations_;
   QVector<int> selectedAnnotations_;
