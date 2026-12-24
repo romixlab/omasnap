@@ -589,6 +589,8 @@ private:
   [[nodiscard]] int badgeAt(const QPointF &point) const;
   /// Opens the note field beside the number of a layer.
   void beginNote(int annotationIndex);
+  /// Fits the note field to its text and puts it beside its number.
+  void layoutNote();
   /// Puts what is in the note field on its layer and closes the field.
   void acceptNote();
   [[nodiscard]] bool noteEditing() const;

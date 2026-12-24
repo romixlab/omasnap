@@ -123,6 +123,8 @@ struct Operation {
     CanvasBoundary,
     Annotate,
     Patch,
+    /// New words for a numbered layer, which keeps its place in the stack.
+    Note,
     Delete,
     Cut
   };

@@ -10,6 +10,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
+#include <QKeyEvent>
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QScopeGuard>
@@ -178,6 +179,117 @@ bool checkNumbers(const QString &outputRoot, QString &error) {
   return true;
 }
 
+void openNote(CaptureEditor &editor, int number) {
+  QTest::mouseClick(&editor, Qt::LeftButton, Qt::NoModifier,
+                    badgePoint(editor, number));
+}
+
+void repeatKey(QWidget &target, Qt::Key key) {
+  QKeyEvent event(QEvent::KeyPress, key, Qt::NoModifier, QString(), true);
+  QApplication::sendEvent(&target, &event);
+}
+
+/// What a person does around an open note: holding keys, undoing, selecting,
+/// resizing the window, and drawing more than the log keeps.
+bool checkHandling(QString &error) {
+  const auto fail = [&](const char *what) {
+    error = QString::fromUtf8(what);
+    return false;
+  };
+  CaptureEditor editor(notesCapture(), Mode::File);
+  if (!drawNoted(editor, error))
+    return false;
+
+  // Undo in the empty field takes back the layer it was opened for.
+  QTest::keyClick(editor.noteEditorForTest(), Qt::Key_Z, Qt::ControlModifier);
+  if (editor.noteEditorForTest() || editor.annotationCountForTest() != 2)
+    return fail("Undo in an empty note did not take the layer back");
+
+  // Held keys close the note and nothing else.
+  for (const Qt::Key key : {Qt::Key_Return, Qt::Key_Escape}) {
+    openNote(editor, 1);
+    if (!editor.noteEditorForTest())
+      return fail("The note did not open");
+    QTest::keyClick(editor.noteEditorForTest(), key);
+    repeatKey(editor, key);
+    if (!editor.isVisible() || editor.exportingForTest() ||
+        editor.statusForTest().startsWith(QStringLiteral("Saving")))
+      return fail("A held key went on to the editor");
+  }
+
+  // New words leave the layer where it was in the stack.
+  const quint64 bottom = editor.currentAnnotationsForTest().constFirst().id;
+  openNote(editor, 1);
+  QTest::keyClicks(editor.noteEditorForTest(), QStringLiteral("!"));
+  QTest::keyClick(editor.noteEditorForTest(), Qt::Key_Return);
+  if (numbered(editor, 1)->note != QStringLiteral("make this wider!") ||
+      editor.currentAnnotationsForTest().constFirst().id != bottom)
+    return fail("Editing a note changed the order of the layers");
+
+  // A long note is shown whole at once, above its number, and the field stays
+  // inside a window that shrinks.
+  openNote(editor, 1);
+  const int oneLine = editor.noteEditorForTest()->height();
+  const int below = editor.noteEditorForTest()->geometry().bottom();
+  QTest::keyClicks(editor.noteEditorForTest(),
+                   QString(QStringLiteral(" and longer")).repeated(6));
+  const QRect grown = editor.noteEditorForTest()->geometry();
+  if (grown.height() <= oneLine || std::abs(grown.bottom() - below) > 1)
+    return fail("A long note grew over its number");
+  editor.resize(700, 500);
+  QTest::qWait(20);
+  if (!editor.noteEditorForTest() ||
+      !editor.rect().contains(editor.noteEditorForTest()->geometry()))
+    return fail("The note field left the window");
+  QTest::keyClick(editor.noteEditorForTest(), Qt::Key_Return);
+  editor.resize(1100, 800);
+  QTest::qWait(20);
+
+  // The corner handle of a selected layer is not lost under its number, and
+  // Ctrl+click on a number selects.
+  QTest::keyClick(&editor, Qt::Key_V);
+  QTest::mouseClick(
+      &editor, Qt::LeftButton, Qt::NoModifier,
+      editor.annotationPointToWidgetForTest({300, 120}).toPoint());
+  drag(editor, {80, 80}, {60, 100});
+  if (editor.noteEditorForTest() ||
+      QLineF(numbered(editor, 2)->start, {60, 100}).length() > 2)
+    return fail("The corner of a numbered layer could not be dragged");
+  QTest::mouseClick(&editor, Qt::LeftButton, Qt::ControlModifier,
+                    badgePoint(editor, 1));
+  if (editor.noteEditorForTest())
+    return fail("Ctrl+click on a number opened its note");
+
+  // Every way out takes the words along.
+  openNote(editor, 1);
+  QTest::keyClicks(editor.noteEditorForTest(), QStringLiteral("?"));
+  QTest::mouseClick(
+      &editor, Qt::LeftButton, Qt::NoModifier,
+      editor.toolbarButtonCenterForTest(QStringLiteral("tool-line")));
+  if (editor.noteEditorForTest() ||
+      !numbered(editor, 1)->note.endsWith(QLatin1Char('?')))
+    return fail("The toolbar dropped an open note");
+
+  // The log keeps 100 steps; notes must not halve that.
+  CaptureEditor many(notesCapture(), Mode::File);
+  many.resize(1100, 800);
+  many.show();
+  QTest::keyClick(&many, Qt::Key_L);
+  for (int line = 0; line < 60; ++line) {
+    const int row = line / 12;
+    const QPointF top(50 + line % 12 * 60, 40 + row * 110);
+    drag(many, top, top + QPointF(0, 60));
+    if (!write(many, QString::number(line)))
+      return fail("A line did not ask for a note");
+  }
+  if (many.annotationCountForTest() != 60 ||
+      annotationNotesText(many.currentAnnotationsForTest())
+              .count(QLatin1Char('\n')) != 59)
+    return fail("Layers with notes were dropped from the log");
+  QTest::keyClick(&editor, Qt::Key_N);
+  return true;
+}
+
 /// Drags a numbered layer across the picture and out of it, and compares what
 /// is on the surface with a full repaint after every step.
 bool checkRepaint(QString &error) {
@@ -234,16 +346,19 @@ bool checkSidecar(QString &error) {
   Operation op;
   op.annotations = {annotation};
   OperationLog log;
-  log.ops = {op};
-  log.index = 1;
+  Operation edit = op;
+  edit.type = Operation::Type::Note;
+  log.ops = {op, edit};
+  log.index = 2;
   const QTemporaryDir directory;
   const QString path = directory.filePath(QStringLiteral("log.json"));
   OperationLog loaded;
   if (!saveOperationLog(path, log, error) ||
       !loadOperationLog(path, loaded, error))
     return false;
-  if (loaded.ops.constFirst().annotations.constFirst().note !=
-      annotation.note) {
+  if (loaded.ops.size() != 2 ||
+      loaded.ops.last().type != Operation::Type::Note ||
+      loaded.ops.last().annotations.constFirst().note != annotation.note) {
     error = QStringLiteral("A note was lost in the operation log");
     return false;
   }
@@ -385,6 +500,6 @@ bool runNotesSmoke(const QString &outputRoot, QString &error) {
     finishSavingStateMarkers();
   });
   return checkSidecar(error) && checkNumbers(outputRoot, error) &&
-         checkRepaint(error) && checkNotesBelow(outputRoot, error) &&
+         checkHandling(error) && checkRepaint(error) && checkNotesBelow(outputRoot, error) &&
          checkOutputs(outputRoot, error);
 }

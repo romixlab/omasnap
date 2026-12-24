@@ -1168,7 +1168,14 @@ bool CaptureEditor::eventFilter(QObject *watched, QEvent *event) {
            key->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier)) ||
           (key->key() == Qt::Key_P && key->modifiers() == Qt::ControlModifier) ||
           (key->key() == Qt::Key_W && key->modifiers() == Qt::MetaModifier);
-      if (output) {
+      // In a field nothing was typed in, undo means the layer just drawn and
+      // copy means the picture.
+      const bool untouched =
+          noteEditor_->toPlainText().isEmpty() &&
+          !noteEditor_->document()->isUndoAvailable() &&
+          !noteEditor_->document()->isRedoAvailable() &&
+          (key->matches(QKeySequence::Undo) || key->matches(QKeySequence::Copy));
+      if (output || untouched) {
         acceptNote();
         keyPressEvent(key);
         return true;
@@ -2355,6 +2362,7 @@ void CaptureEditor::resizeEvent(QResizeEvent *event) {
   clampViewOffset();
   if (textEditing())
     layoutTextEditor();
+  layoutNote();
   updatePointerCursor();
   update();
 }
@@ -3001,15 +3009,20 @@ void CaptureEditor::commitOp(Operation op) {
     ops_.resize(opIndex_);
   ops_.push_back(std::move(op));
   constexpr qsizetype maximumOps = 100;
-  while (ops_.size() > maximumOps) {
+  // Notes do not count, or a layer with one would use up two steps.
+  const auto steps = [this] {
+    return ops_.size() - std::ranges::count(ops_, Operation::Type::Note,
+                                            &Operation::type);
+  };
+  while (steps() > maximumOps) {
     // Replay starts at the full monitor; the first Crop is the selected
     // region/window. Dropping it leaves annotations in cropped space.
-    if (ops_.constFirst().type == Operation::Type::Crop)
-      ops_.removeAt(1);
-    else
-      ops_.removeFirst();
-    if (opIndex_ > 0)
-      --opIndex_;
+    const qsizetype oldest =
+        ops_.constFirst().type == Operation::Type::Crop ? 1 : 0;
+    ops_.removeAt(oldest);
+    // A note at the front belongs to a layer that was dropped before it.
+    while (ops_.at(oldest).type == Operation::Type::Note)
+      ops_.removeAt(oldest);
   }
   opIndex_ = ops_.size();
   replayLog();
@@ -3268,6 +3281,14 @@ void CaptureEditor::replayLog() {
         }
       }
       break;
+    case Operation::Type::Note:
+      for (const Annotation &annotation : op.annotations) {
+        const auto match =
+            std::ranges::find(annotations, annotation.id, &Annotation::id);
+        if (match != annotations.end())
+          match->note = annotation.note;
+      }
+      break;
     case Operation::Type::Delete:
       annotations.erase(std::remove_if(annotations.begin(), annotations.end(),
                                        [&](const Annotation &annotation) {
@@ -3463,6 +3484,7 @@ void CaptureEditor::handOffEditor(bool toWindow) {
     return;
   endNudgeRun();
   acceptText();
+  acceptNote();
   const bool snapshotsSuppressed = suppressSnapshots_;
   suppressSnapshots_ = true;
   snapshotDirty_ = false;
@@ -4030,10 +4052,22 @@ int CaptureEditor::badgeAt(const QPointF &point) const {
   for (int index = static_cast<int>(annotations_.size()) - 1; index >= 0;
        --index) {
     const Annotation &annotation = annotations_.at(index);
-    if (annotationHasBadge(annotation) &&
-        annotationBounds(annotationBadge(annotation, canvasRect_))
-            .contains(point))
-      return index;
+    if (!annotationHasBadge(annotation))
+      continue;
+    const Annotation badge = annotationBadge(annotation, canvasRect_);
+    const qreal distance = QLineF(badge.start, point).length();
+    if (distance > annotationBounds(badge).width() / 2.0)
+      continue;
+    // The handle of a selected layer can lie under the edge of a badge: the
+    // press belongs to whichever of the two is nearer.
+    if (selectedHandleAt(point) != Interaction::None) {
+      for (const auto &handle :
+           annotationHandles(annotations_.at(selectedAnnotation_))) {
+        if (QLineF(handle.first, point).length() < distance)
+          return -1;
+      }
+    }
+    return index;
   }
   return -1;
 }
@@ -4055,13 +4089,8 @@ void CaptureEditor::beginNote(int annotationIndex) {
     noteEditor_->setCursor(Qt::IBeamCursor);
     noteEditor_->setFont(chromeFont(13));
     noteEditor_->installEventFilter(this);
-    connect(noteEditor_, &QPlainTextEdit::textChanged, this, [this] {
-      const int lines = std::clamp(
-          qRound(noteEditor_->document()->size().height()), 1, 6);
-      noteEditor_->resize(
-          noteEditor_->width(),
-          lines * QFontMetrics(noteEditor_->font()).lineSpacing() + 20);
-    });
+    connect(noteEditor_, &QPlainTextEdit::textChanged, this,
+            &CaptureEditor::layoutNote);
   }
   const ChromeTheme &theme = chromeTheme();
   noteEditor_->setStyleSheet(
@@ -4071,30 +4100,44 @@ void CaptureEditor::beginNote(int annotationIndex) {
                theme.accent.name()));
   const Annotation annotation = annotations_.at(annotationIndex);
   noteLayer_ = annotation.id;
-  const QRectF number = annotationBounds(
-      annotationHasBadge(annotation) ? annotationBadge(annotation, canvasRect_)
-                                     : annotation);
-  const qreal scale = editScale();
-  const QPointF corner = sourceFrameWidgetRect().topLeft();
-  const QRectF at(corner + number.topLeft() * scale, number.size() * scale);
-  constexpr int noteWidth = 280;
-  noteEditor_->resize(noteWidth, noteEditor_->height());
+  // Text wraps to the field's width only once the field is shown.
+  noteEditor_->show();
   noteEditor_->setPlainText(annotation.note);
   noteEditor_->moveCursor(QTextCursor::End);
-  // Above the number, so that the field covers neither it nor its layer.
-  qreal top = at.top() - noteEditor_->height() - 8.0;
-  if (top < 8.0)
-    top = at.bottom() + 8.0;
-  noteEditor_->move(
-      qRound(std::clamp<qreal>(at.left(), 8.0,
-                               std::max(8, width() - noteWidth - 8))),
-      qRound(std::clamp<qreal>(
-          top, 8.0, std::max(8, height() - noteEditor_->height() - 8))));
-  noteEditor_->show();
+  layoutNote();
   noteEditor_->raise();
   noteEditor_->setFocus(Qt::OtherFocusReason);
   setStatus(QStringLiteral("Note to %1 · Enter keeps it · Shift+Enter new line")
                 .arg(annotation.number));
+}
+
+void CaptureEditor::layoutNote() {
+  const auto layer = std::ranges::find(annotations_, noteLayer_, &Annotation::id);
+  if (!noteEditing() || layer == annotations_.end())
+    return;
+  const QRectF number = annotationBounds(
+      annotationHasBadge(*layer) ? annotationBadge(*layer, canvasRect_)
+                                 : *layer);
+  const qreal scale = editScale();
+  const QRectF at(sourceFrameWidgetRect().topLeft() + number.topLeft() * scale,
+                  number.size() * scale);
+  constexpr int margin = 8;
+  const int noteWidth = std::min(280, std::max(80, width() - margin * 2));
+  noteEditor_->resize(noteWidth, noteEditor_->height());
+  const int lines =
+      std::clamp(qRound(noteEditor_->document()->size().height()), 1, 6);
+  noteEditor_->resize(
+      noteWidth, lines * QFontMetrics(noteEditor_->font()).lineSpacing() + 20);
+  // Above the number, so that the field covers neither it nor its layer.
+  qreal top = at.top() - noteEditor_->height() - margin;
+  if (top < margin)
+    top = at.bottom() + margin;
+  noteEditor_->move(
+      qRound(std::clamp<qreal>(at.left(), margin,
+                               std::max(margin, width() - noteWidth - margin))),
+      qRound(std::clamp<qreal>(
+          top, margin,
+          std::max(margin, height() - noteEditor_->height() - margin))));
 }
 
 void CaptureEditor::acceptNote() {
@@ -4110,7 +4153,10 @@ void CaptureEditor::acceptNote() {
                   ? QStringLiteral("Note removed")
                   : QStringLiteral("Note %1 kept · click the number to edit")
                         .arg(layer->number));
-    commitPatch({static_cast<int>(layer - annotations_.begin())});
+    Operation op;
+    op.type = Operation::Type::Note;
+    op.annotations = {*layer};
+    commitOp(std::move(op));
   }
   update();
 }
@@ -4654,11 +4700,18 @@ void CaptureEditor::keyPressEvent(QKeyEvent *event) {
   }
   if (noteEditing()) {
     // What the note field does not take must not reach the tools under it.
-    if (event->key() != Qt::Key_Escape) {
-      event->accept();
-      return;
-    }
-    acceptNote();
+    if (event->key() == Qt::Key_Escape)
+      acceptNote();
+    event->accept();
+    return;
+  }
+  // The Enter or Escape that closed a field keeps repeating while it is held,
+  // and must not go on to finish or close the editor.
+  if (phase_ == Phase::Edit && event->isAutoRepeat() &&
+      (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter ||
+       event->key() == Qt::Key_Escape)) {
+    event->accept();
+    return;
   }
   const Tool toolBefore = tool_;
   const QString statusBefore = status_;
@@ -6069,7 +6122,14 @@ void CaptureEditor::mousePressEvent(QMouseEvent *event) {
       return;
     }
   }
-  if (editViewportRect().contains(cursor_)) {
+  const bool cropping = tool_ == Tool::Select &&
+                        selectedAnnotations_.isEmpty() &&
+                        cropHandleAt(cursor_) >= 0;
+  const bool extending =
+      tool_ == Tool::Select &&
+      (heldModifiers(event->modifiers()) &
+       (Qt::ControlModifier | Qt::MetaModifier)) != Qt::NoModifier;
+  if (editViewportRect().contains(cursor_) && !cropping && !extending) {
     if (const int badge = badgeAt(toUnclampedAnnotationPoint(cursor_));
         badge >= 0) {
       beginNote(badge);

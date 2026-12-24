@@ -2723,6 +2723,12 @@ QJsonObject operationToJson(const Operation &operation) {
     object.insert(QStringLiteral("annotations"), annotations);
     break;
   }
+  case Operation::Type::Note:
+    object.insert(QStringLiteral("type"), QStringLiteral("note"));
+    if (!operation.annotations.isEmpty())
+      object.insert(QStringLiteral("annotation"),
+                    annotationToJson(operation.annotations.constFirst()));
+    break;
   case Operation::Type::Delete: {
     object.insert(QStringLiteral("type"), QStringLiteral("delete"));
     QJsonArray ids;
@@ -2776,8 +2782,10 @@ bool operationFromJson(const QJsonObject &object, Operation &operation,
     }
     return true;
   }
-  if (type == QStringLiteral("annotate")) {
-    operation.type = Operation::Type::Annotate;
+  if (type == QStringLiteral("annotate") || type == QStringLiteral("note")) {
+    operation.type = type == QStringLiteral("note")
+                         ? Operation::Type::Note
+                         : Operation::Type::Annotate;
     Annotation annotation;
     if (!annotationFromJson(object.value(QStringLiteral("annotation")).toObject(),
                             annotation, error))
