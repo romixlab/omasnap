@@ -217,6 +217,19 @@ bool checkHandling(QString &error) {
       return fail("A held key went on to the editor");
   }
 
+  // A kept note stays in sight and a click on it opens it.
+  const QRectF label = editor.noteLabelRectForTest(0);
+  if (label.isEmpty() || !editor.rect().contains(label.toAlignedRect()))
+    return fail("A kept note is not shown");
+  QTest::mouseClick(&editor, Qt::LeftButton, Qt::NoModifier,
+                    label.center().toPoint());
+  if (!editor.noteEditorForTest() ||
+      editor.noteEditorForTest()->toPlainText() !=
+          QStringLiteral("make this wider") ||
+      !editor.noteLabelRectForTest(0).isEmpty())
+    return fail("A click on a shown note did not open it");
+  QTest::keyClick(editor.noteEditorForTest(), Qt::Key_Return);
+
   // New words leave the layer where it was in the stack.
   const quint64 bottom = editor.currentAnnotationsForTest().constFirst().id;
   openNote(editor, 1);

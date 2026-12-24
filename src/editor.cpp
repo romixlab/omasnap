@@ -51,6 +51,7 @@
 #include <QTextLayout>
 #include <QTextDocument>
 #include <QThread>
+#include <QTextOption>
 #include <QTimer>
 #include <QWheelEvent>
 
@@ -302,6 +303,21 @@ constexpr qreal kRecentCardWidth = 112.0;
 constexpr qreal kRecentCardHeight = 84.0;
 constexpr qreal kRecentCardGap = 10.0;
 constexpr qreal kRecentEdgeMargin = 18.0;
+
+/// A note in the editor: its longest height, and the space around it.
+constexpr int kNoteLines = 6;
+constexpr int kNoteMargin = 8;
+constexpr int kNotePadding = 8;
+
+int noteFieldWidth(int available) {
+  return std::min(280, std::max(80, available - kNoteMargin * 2));
+}
+
+QTextOption noteWrap() {
+  QTextOption wrap;
+  wrap.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+  return wrap;
+}
 
 qreal toolbarScale(qreal availableWidth) {
   constexpr qreal sideMargins = 16.0;
@@ -4111,33 +4127,80 @@ void CaptureEditor::beginNote(int annotationIndex) {
                 .arg(annotation.number));
 }
 
+QRectF CaptureEditor::notePlace(const Annotation &annotation,
+                                const QSizeF &size,
+                                const QRectF &canvas) const {
+  const QRectF number = annotationBounds(
+      annotationHasBadge(annotation) ? annotationBadge(annotation, canvas)
+                                     : annotation);
+  const qreal scale = editScale();
+  const QRectF at(sourceFrameWidgetRect().topLeft() + number.topLeft() * scale,
+                  number.size() * scale);
+  // Above the number, so that the note covers neither it nor its layer.
+  const QRectF room = editViewportRect().adjusted(
+      kNoteMargin, kNoteMargin, -kNoteMargin, -kNoteMargin);
+  qreal top = at.top() - size.height() - kNoteMargin;
+  if (top < room.top())
+    top = at.bottom() + kNoteMargin;
+  return {QPointF(std::round(std::clamp(
+                      at.left(), room.left(),
+                      std::max(room.left(), room.right() - size.width()))),
+                  std::round(std::clamp(
+                      top, room.top(),
+                      std::max(room.top(), room.bottom() - size.height())))),
+          size};
+}
+
+QRectF CaptureEditor::noteLabelRect(const Annotation &annotation,
+                                    const QRectF &canvas) const {
+  if (!notesOn_ || annotation.number <= 0 || annotation.note.isEmpty() ||
+      (noteEditing() && annotation.id == noteLayer_))
+    return {};
+  const QFontMetricsF metrics(chromeFont(13));
+  QString text = annotation.note;
+  text.replace(QLatin1Char('\n'), QChar::LineSeparator);
+  QTextLayout layout(text, chromeFont(13));
+  layout.setTextOption(noteWrap());
+  qreal textWidth = 0.0;
+  int lines = 0;
+  layout.beginLayout();
+  for (QTextLine line = layout.createLine();
+       line.isValid() && lines < kNoteLines; line = layout.createLine()) {
+    line.setLineWidth(noteFieldWidth(width()) - kNotePadding * 2);
+    textWidth = std::max(textWidth, line.naturalTextWidth());
+    ++lines;
+  }
+  layout.endLayout();
+  return notePlace(annotation,
+                   {std::ceil(textWidth) + kNotePadding * 2 + 1,
+                    std::ceil(lines * metrics.lineSpacing()) + kNotePadding},
+                   canvas);
+}
+
+int CaptureEditor::noteAt(const QPointF &position) const {
+  if (!editViewportRect().contains(position))
+    return -1;
+  for (int index = static_cast<int>(annotations_.size()) - 1; index >= 0;
+       --index) {
+    if (noteLabelRect(annotations_.at(index), canvasRect_).contains(position))
+      return index;
+  }
+  return badgeAt(toUnclampedAnnotationPoint(position));
+}
+
 void CaptureEditor::layoutNote() {
   const auto layer = std::ranges::find(annotations_, noteLayer_, &Annotation::id);
   if (!noteEditing() || layer == annotations_.end())
     return;
-  const QRectF number = annotationBounds(
-      annotationHasBadge(*layer) ? annotationBadge(*layer, canvasRect_)
-                                 : *layer);
-  const qreal scale = editScale();
-  const QRectF at(sourceFrameWidgetRect().topLeft() + number.topLeft() * scale,
-                  number.size() * scale);
-  constexpr int margin = 8;
-  const int noteWidth = std::min(280, std::max(80, width() - margin * 2));
+  const int noteWidth = noteFieldWidth(width());
   noteEditor_->resize(noteWidth, noteEditor_->height());
   const int lines =
-      std::clamp(qRound(noteEditor_->document()->size().height()), 1, 6);
+      std::clamp(qRound(noteEditor_->document()->size().height()), 1,
+                 kNoteLines);
   noteEditor_->resize(
       noteWidth, lines * QFontMetrics(noteEditor_->font()).lineSpacing() + 20);
-  // Above the number, so that the field covers neither it nor its layer.
-  qreal top = at.top() - noteEditor_->height() - margin;
-  if (top < margin)
-    top = at.bottom() + margin;
   noteEditor_->move(
-      qRound(std::clamp<qreal>(at.left(), margin,
-                               std::max(margin, width() - noteWidth - margin))),
-      qRound(std::clamp<qreal>(
-          top, margin,
-          std::max(margin, height() - noteEditor_->height() - margin))));
+      notePlace(*layer, noteEditor_->size(), canvasRect_).topLeft().toPoint());
 }
 
 void CaptureEditor::acceptNote() {
@@ -4151,7 +4214,7 @@ void CaptureEditor::acceptNote() {
     layer->note = note;
     setStatus(note.isEmpty()
                   ? QStringLiteral("Note removed")
-                  : QStringLiteral("Note %1 kept · click the number to edit")
+                  : QStringLiteral("Note %1 kept · click it to edit")
                         .arg(layer->number));
     Operation op;
     op.type = Operation::Type::Note;
@@ -5354,6 +5417,9 @@ QRegion CaptureEditor::liveCanvasDamage(const LiveCanvas &before,
                                          annotation, outlined)))
                               .adjusted(-1, -1, 1, 1)
                               .toAlignedRect());
+      damage |= QRegion(noteLabelRect(annotation, outlined)
+                            .adjusted(-1, -1, 1, 1)
+                            .toAlignedRect());
     }
     const QRectF outline = widgetRect(outlined)
                                .intersected(editViewportRect())
@@ -5483,6 +5549,11 @@ QRegion CaptureEditor::pointerMotionRegion(const QPointF &point,
       add(widgetRect(annotationPaintedBounds(
                          annotationBadge(annotation, *badgeCanvas)))
               .adjusted(-1, -1, 1, 1));
+    }
+    if (annotation.number > 0) {
+      if (!badgeCanvas)
+        badgeCanvas = liveCanvas(liveLayers(point)).rect;
+      add(noteLabelRect(annotation, *badgeCanvas).adjusted(-1, -1, 1, 1));
     }
     const qreal pen = annotationPenWidth(annotation) / 2.0 * scale + 1.0;
     const QRectF body = QRectF(annotation.start, annotation.end).normalized();
@@ -6130,9 +6201,8 @@ void CaptureEditor::mousePressEvent(QMouseEvent *event) {
       (heldModifiers(event->modifiers()) &
        (Qt::ControlModifier | Qt::MetaModifier)) != Qt::NoModifier;
   if (editViewportRect().contains(cursor_) && !cropping && !extending) {
-    if (const int badge = badgeAt(toUnclampedAnnotationPoint(cursor_));
-        badge >= 0) {
-      beginNote(badge);
+    if (const int noted = noteAt(cursor_); noted >= 0) {
+      beginNote(noted);
       return;
     }
   }
@@ -6946,6 +7016,11 @@ void CaptureEditor::updatePointerCursor() {
       applyCursor(Qt::PointingHandCursor);
       return;
     }
+  }
+  if (!dragging_ && noteAt(cursor_) >= 0) {
+    clearHighlighterPreview();
+    applyCursor(Qt::PointingHandCursor);
+    return;
   }
   const bool resizing = dragging_ && isLayerResize(interaction_);
   const Interaction hoverHandle =
@@ -8181,6 +8256,25 @@ void CaptureEditor::paintEdit(QPainter &painter) {
     for (const QRectF &handle : cropHandleRects())
       if (!handle.isEmpty())
         painter.drawRoundedRect(handle, 3, 3);
+  }
+
+  // Written notes stay in sight, in the place where they are typed.
+  for (const Annotation &annotation : std::as_const(annotations_)) {
+    const QRectF label = noteLabelRect(annotation, canvas.rect);
+    if (label.isEmpty())
+      continue;
+    painter.setPen(QPen(chromeAlpha(chromeTheme().foreground, 60), 1));
+    painter.setBrush(chromeTheme().surface);
+    painter.drawRoundedRect(label.adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
+    painter.setFont(chromeFont(13));
+    painter.setPen(chromeTheme().foreground);
+    painter.save();
+    painter.setClipRect(label, Qt::IntersectClip);
+    painter.drawText(
+        QRectF(label.topLeft() + QPointF(kNotePadding, kNotePadding / 2.0),
+               QSizeF(label.width() - kNotePadding * 2 + 1, 1e4)),
+        annotation.note, noteWrap());
+    painter.restore();
   }
 
   const QString currentTool = toolAction(tool_);

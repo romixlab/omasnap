@@ -304,6 +304,9 @@ public:
   [[nodiscard]] QPlainTextEdit *noteEditorForTest() const {
     return noteEditing() ? noteEditor_ : nullptr;
   }
+  [[nodiscard]] QRectF noteLabelRectForTest(int index) const {
+    return noteLabelRect(annotations_.at(index), canvasRect_);
+  }
   [[nodiscard]] int annotationCountForTest() const {
     return static_cast<int>(annotations_.size());
   }
@@ -589,6 +592,16 @@ private:
   [[nodiscard]] int badgeAt(const QPointF &point) const;
   /// Opens the note field beside the number of a layer.
   void beginNote(int annotationIndex);
+  /// Where a note of `size` goes in the widget: beside the layer's number.
+  [[nodiscard]] QRectF notePlace(const Annotation &annotation,
+                                 const QSizeF &size,
+                                 const QRectF &canvas) const;
+  /// The written note as it is shown in the editor, or null without one. It is
+  /// a part of the editor, not of the picture.
+  [[nodiscard]] QRectF noteLabelRect(const Annotation &annotation,
+                                     const QRectF &canvas) const;
+  /// The layer whose note or number is under a widget position, or -1.
+  [[nodiscard]] int noteAt(const QPointF &position) const;
   /// Fits the note field to its text and puts it beside its number.
   void layoutNote();
   /// Puts what is in the note field on its layer and closes the field.
