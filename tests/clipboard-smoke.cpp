@@ -279,6 +279,27 @@ bool runClipboardOfferAndTransferCheck(QString &error) {
     return false;
   }
 
+  // Text is served under each of its types, and refused when there is none.
+  const QByteArray text = QStringLiteral("/tmp/снимок 1.png").toUtf8();
+  for (const QByteArray &offered : {text, QByteArray()}) {
+    ClipboardTransferQueue withText(png, offered);
+    for (const char *mimeType : kClipboardTextMimeTypes) {
+      int fds[2]{-1, -1};
+      if (!makePipe(fds, error))
+        return false;
+      const auto closeReader = qScopeGuard([&] { ::close(fds[0]); });
+      withText.enqueue(mimeType, fds[1]);
+      std::vector<QByteArray> outputs;
+      if (!drainPipes(withText, {fds[0]}, outputs, error))
+        return false;
+      if (outputs[0] != offered || withText.hasBmpEncoded()) {
+        error = QStringLiteral("Clipboard text was not served as %1")
+                    .arg(QLatin1StringView(mimeType));
+        return false;
+      }
+    }
+  }
+
   ClipboardTransferQueue queue(png);
   if (queue.hasBmpEncoded() || queue.bmpEncodeCount() != 0) {
     error = QStringLiteral("BMP encoding must be lazy until image/bmp is requested");
@@ -558,13 +579,13 @@ bool runClipboardCopyCallerCheck(QString &error) {
       "state=\"$OMASNAP_TEST_CLIPBOARD_STATE\"\n"
       "printf '%s\\n' \"$*\" >> \"$state/helper.calls\"\n"
       "cat > \"$state/helper.stdin\"\n"
-      "if [[ $# -ne 1 || \"$1\" != \"--serve-clipboard\" ]]; then\n"
+      "if [[ $# -gt 2 || \"$1\" != \"--serve-clipboard\" ]]; then\n"
       "  exit 99\n"
       "fi\n"
       "calls=$(wc -l < \"$state/helper.calls\")\n"
       "case \"${OMASNAP_TEST_HELPER_MODE:-}\" in\n"
       "  ok)\n"
-      "    cp -- \"$state/helper.stdin\" \"$state/clipboard.bin\"\n"
+      "    tail -c +$(( ${2:-0} + 1 )) \"$state/helper.stdin\" > \"$state/clipboard.bin\"\n"
       "    exit 0\n"
       "    ;;\n"
       "  unavailable)\n"
@@ -619,7 +640,10 @@ bool runClipboardCopyCallerCheck(QString &error) {
       !writeExecutable(root.filePath(QStringLiteral("wl-copy")),
                        wlCopyScript) ||
       !writeExecutable(root.filePath(QStringLiteral("wl-paste")),
-                       wlPasteScript)) {
+                       wlPasteScript) ||
+      !writeExecutable(
+          root.filePath(QStringLiteral("omarchy-notification-send")),
+          QByteArrayLiteral("#!/bin/sh\n"))) {
     error = QStringLiteral("Could not create fake clipboard caller scripts");
     return false;
   }
@@ -689,6 +713,46 @@ bool runClipboardCopyCallerCheck(QString &error) {
       readBytes(clipboardBinPath) != expectedPng) {
     error = QStringLiteral(
         "Helper success path did not verify on attempt 1 without wl-copy");
+    return false;
+  }
+
+  // 1b. The path of a saved capture goes ahead of the PNG, its length as the
+  //     argument.
+  resetState();
+  copyError.clear();
+  const QString textPath = QStringLiteral("/tmp/снимок 1.png");
+  if (!copyPngFileToClipboard(pngPath, copyError, textPath) ||
+      readLines(helperCallsPath) !=
+          QStringList{QStringLiteral("%1 %2").arg(kServeArg).arg(
+              textPath.toUtf8().size())} ||
+      readBytes(helperStdinPath) != textPath.toUtf8() + expectedPng ||
+      readBytes(clipboardBinPath) != expectedPng) {
+    error = QStringLiteral("Clipboard helper did not receive the text: %1")
+                .arg(copyError);
+    return false;
+  }
+
+  // 1c. Save and copy offers the path of the file it saved.
+  const QString savedDir = root.filePath(QStringLiteral("saved"));
+  const bool savedDirWasSet = qEnvironmentVariableIsSet("OMASNAP_SCREENSHOT_DIR");
+  const QByteArray oldSavedDir = qgetenv("OMASNAP_SCREENSHOT_DIR");
+  const auto restoreSavedDir = qScopeGuard([=] {
+    savedDirWasSet ? qputenv("OMASNAP_SCREENSHOT_DIR", oldSavedDir)
+                   : qunsetenv("OMASNAP_SCREENSHOT_DIR");
+  });
+  qputenv("OMASNAP_SCREENSHOT_DIR", QFile::encodeName(savedDir));
+  resetState();
+  copyError.clear();
+  const bool savedAndCopied =
+      quickOutput(fixture, QuickOutputMode::Both, copyError);
+  const QStringList savedFiles =
+      QDir(savedDir).entryList({QStringLiteral("*.png")}, QDir::Files);
+  if (!savedAndCopied || savedFiles.size() != 1 ||
+      !readBytes(helperStdinPath)
+           .startsWith(QDir(savedDir).filePath(savedFiles.first()).toUtf8() +
+                       QByteArrayLiteral("\x89PNG"))) {
+    error = QStringLiteral("Save and copy did not offer the saved path: %1")
+                .arg(copyError);
     return false;
   }
 

@@ -4271,21 +4271,28 @@ void CaptureEditor::finish(OutputMode mode) {
                          : error;
       return;
     }
-    if (mode == OutputMode::Copy || mode == OutputMode::Both || autosave) {
-      pendingClipboardCopy.waitForFinished();
-      if (!copyPngFileToClipboard(exportPath, error)) {
-        QFile::remove(exportPath);
-        result.error = error;
-        return;
-      }
-    }
-    if (mode == OutputMode::Save || mode == OutputMode::Both || autosave) {
+    // Save before copying, so the copy can carry the path of the saved file.
+    const bool save =
+        mode == OutputMode::Save || mode == OutputMode::Both || autosave;
+    if (save) {
       result.saved = moveSnapshotToScreenshots(exportPath, error, appSlug);
       if (result.saved.isEmpty()) {
         QFile::remove(exportPath);
         result.error = error;
         return;
       }
+    }
+    if (mode == OutputMode::Copy || mode == OutputMode::Both || autosave) {
+      pendingClipboardCopy.waitForFinished();
+      const QString copied = save ? result.saved : exportPath;
+      if (!copyPngFileToClipboard(copied, error, result.saved)) {
+        QFile::remove(copied);
+        result.saved.clear();
+        result.error = error;
+        return;
+      }
+    }
+    if (save) {
       // Under --notify, the toast is the completion UI for every saved
       // capture; otherwise a fresh or edited capture keeps its timed preview.
       const bool preview = (savedPreview || autosave) && !notifySavedCaptures();

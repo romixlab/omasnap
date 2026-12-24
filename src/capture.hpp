@@ -319,7 +319,10 @@ inline constexpr qint64 kMaxClipboardImageBytes = qint64(256) * 1024 * 1024;
 [[nodiscard]] bool loadClipboardImage(
     QImage &image, QString &error,
     qint64 maxImageBytes = kMaxClipboardImageBytes);
-[[nodiscard]] bool copyPngFileToClipboard(const QString &path, QString &error);
+/** Copies a PNG file. `text` is offered in the same copy, so that an app which
+ *  takes no images pastes that instead. */
+[[nodiscard]] bool copyPngFileToClipboard(const QString &path, QString &error,
+                                          const QString &text = {});
 [[nodiscard]] bool copyImageToClipboard(const QImage &image, QString &error);
 /** Overrides the native Wayland clipboard helper program in tests so offscreen
  *  tests can exercise the helper-and-fallback path without touching a live

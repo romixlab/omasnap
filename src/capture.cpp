@@ -447,14 +447,19 @@ QString resolveNativeImageClipboardHelper() {
   return QCoreApplication::applicationFilePath();
 }
 
-bool copyImageToWaylandClipboard(const QByteArray &png, QString &error) {
+bool copyImageToWaylandClipboard(const QByteArray &png, QString &error,
+                                 const QString &text = {}) {
   const QString program = resolveNativeImageClipboardHelper();
   if (program.isEmpty())
     return copyToWaylandClipboard(QStringLiteral("image/png"), png, error);
 
+  const QByteArray textPayload = text.toUtf8();
+  QStringList arguments{QStringLiteral("--serve-clipboard")};
+  if (!textPayload.isEmpty())
+    arguments << QString::number(textPayload.size());
   for (int attempt = 0; attempt < 2; ++attempt) {
     const ProcessResult served =
-        runProcess(program, {QStringLiteral("--serve-clipboard")}, png, 5000);
+        runProcess(program, arguments, textPayload + png, 5000);
     if (served.finished &&
         served.exitCode == kClipboardProtocolUnavailableExitCode)
       return copyToWaylandClipboard(QStringLiteral("image/png"), png, error);
@@ -1809,7 +1814,8 @@ bool loadClipboardImage(QImage &image, QString &error, qint64 maxImageBytes) {
   return false;
 }
 
-bool copyPngFileToClipboard(const QString &path, QString &error) {
+bool copyPngFileToClipboard(const QString &path, QString &error,
+                            const QString &text) {
   StartupTimingScope timing("copy PNG to clipboard");
   QFile input(path);
   if (!input.open(QIODevice::ReadOnly)) {
@@ -1821,7 +1827,7 @@ bool copyPngFileToClipboard(const QString &path, QString &error) {
     error = QStringLiteral("Screenshot snapshot is empty: %1").arg(path);
     return false;
   }
-  return copyImageToWaylandClipboard(png, error);
+  return copyImageToWaylandClipboard(png, error, text);
 }
 
 bool copyImageToClipboard(const QImage &image, QString &error) {
@@ -1863,15 +1869,14 @@ bool quickOutput(QImage image, QuickOutputMode mode, QString &error,
   if (path.isEmpty() || !saveTemporarySnapshot(image, path, error))
     return false;
 
-  if (mode == QuickOutputMode::Both) {
-    if (!copyPngFileToClipboard(path, error)) {
-      QFile::remove(path);
-      return false;
-    }
-  }
   const QString saved = moveSnapshotToScreenshots(path, error);
   if (saved.isEmpty())
     return false;
+  if (mode == QuickOutputMode::Both &&
+      !copyPngFileToClipboard(saved, error, saved)) {
+    QFile::remove(saved);
+    return false;
+  }
   sendCaptureNotification(mode == QuickOutputMode::Save
                               ? QStringLiteral("Screenshot saved")
                               : QStringLiteral("Screenshot saved and copied"),

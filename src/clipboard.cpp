@@ -100,7 +100,8 @@ struct DataControlState {
   bool cancelled = false;
   bool finished = false;
 
-  explicit DataControlState(QByteArray png) : transfers(std::move(png)) {}
+  DataControlState(QByteArray png, QByteArray text)
+      : transfers(std::move(png), std::move(text)) {}
 
   ~DataControlState() {
     transfers.closeAll();
@@ -207,8 +208,12 @@ void registryRemoved(void *, wl_registry *, uint32_t) {}
 constexpr wl_registry_listener kRegistryListener{registryGlobal,
                                                  registryRemoved};
 
-void offerClipboardImageMimeTypes(ext_data_control_source_v1 *source) {
+void offerClipboardMimeTypes(ext_data_control_source_v1 *source, bool text) {
   for (const char *mimeType : kClipboardImageMimeTypes)
+    ext_data_control_source_v1_offer(source, mimeType);
+  if (!text)
+    return;
+  for (const char *mimeType : kClipboardTextMimeTypes)
     ext_data_control_source_v1_offer(source, mimeType);
 }
 
@@ -360,8 +365,8 @@ QByteArray encodePngAsBmp(const QByteArray &png) {
   return bmp;
 }
 
-ClipboardTransferQueue::ClipboardTransferQueue(QByteArray png)
-    : png_(std::move(png)) {}
+ClipboardTransferQueue::ClipboardTransferQueue(QByteArray png, QByteArray text)
+    : png_(std::move(png)), text_(std::move(text)) {}
 
 ClipboardTransferQueue::~ClipboardTransferQueue() { closeAll(); }
 
@@ -387,6 +392,10 @@ ClipboardTransferQueue::payloadForMime(const std::string &mimeType) {
     }
     return bmp_.isEmpty() ? nullptr : &bmp_;
   }
+  if (hasText() && std::find(kClipboardTextMimeTypes.begin(),
+                             kClipboardTextMimeTypes.end(),
+                             mimeType) != kClipboardTextMimeTypes.end())
+    return &text_;
   return nullptr;
 }
 
@@ -498,7 +507,7 @@ void ClipboardTransferQueue::closeAll() {
   active_.clear();
 }
 
-int runWaylandClipboardServer() {
+int runWaylandClipboardServer(qsizetype textBytes) {
   std::signal(SIGPIPE, SIG_IGN);
 
   QByteArray png;
@@ -507,7 +516,14 @@ int runWaylandClipboardServer() {
     return 1;
   }
 
-  clipboard_detail::DataControlState state(std::move(png));
+  if (textBytes < 0 || textBytes >= png.size()) {
+    writeStderr("Clipboard text length does not match the input\n");
+    return 1;
+  }
+  QByteArray text = png.first(textBytes);
+  png.remove(0, textBytes);
+
+  clipboard_detail::DataControlState state(std::move(png), std::move(text));
   state.display = wl_display_connect(nullptr);
   if (!state.display) {
     writeStderr("Could not connect to Wayland display\n");
@@ -541,7 +557,8 @@ int runWaylandClipboardServer() {
       state.device, &clipboard_detail::kDeviceListener, &state);
   ext_data_control_source_v1_add_listener(
       state.source, &clipboard_detail::kSourceListener, &state);
-  clipboard_detail::offerClipboardImageMimeTypes(state.source);
+  clipboard_detail::offerClipboardMimeTypes(state.source,
+                                            state.transfers.hasText());
   ext_data_control_device_v1_set_selection(state.device, state.source);
   if (wl_display_roundtrip(state.display) < 0 || state.finished) {
     writeStderr("Could not set Wayland clipboard selection\n");

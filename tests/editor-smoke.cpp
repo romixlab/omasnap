@@ -2960,6 +2960,18 @@ bool runPostCaptureChecks(QString &error, bool autosave) {
                            : qputenv("OMASNAP_SCREENSHOT_DIR", oldOutputDir);
     });
     qputenv("OMASNAP_SCREENSHOT_DIR", savedDirectory.path().toUtf8());
+    // Stands in for the clipboard helper: keeps the text, stores the image.
+    const QString copiedText = directory.filePath(QStringLiteral("text"));
+    QFile::remove(copiedText);
+    if (!executable(QStringLiteral("clipboard-helper"), QByteArrayLiteral(
+            "#!/bin/sh\ncat > \"$0.in\"\n"
+            "head -c \"${2:-0}\" \"$0.in\" > \"$(dirname \"$0\")/text\"\n"
+            "tail -c +$((${2:-0} + 1)) \"$0.in\" > \"$OMASNAP_TEST_PIN_CLIPBOARD\"\n")))
+      return false;
+    setClipboardHelperProgramForTest(
+        directory.filePath(QStringLiteral("clipboard-helper")));
+    const auto restoreHelper =
+        qScopeGuard([] { setClipboardHelperProgramForTest({}); });
     const QImage previousClipboard(clipboard);
     QString preview;
     const auto cleanup = qScopeGuard([&] {
@@ -2989,6 +3001,13 @@ bool runPostCaptureChecks(QString &error, bool autosave) {
         QImage(preview).convertToFormat(expected.format()) != expected ||
         QImage(clipboard).convertToFormat(expectedClipboard.format()) != expectedClipboard) {
       error = QStringLiteral("Saving from the editor did not return the correct unpinned preview");
+      return false;
+    }
+    QFile text(copiedText);
+    const QString offered = text.open(QIODevice::ReadOnly)
+                                ? QString::fromUtf8(text.readAll()) : QString();
+    if (offered != (key == Qt::Key_S ? QString() : metadata.savedPath)) {
+      error = QStringLiteral("Copy + Save offered the wrong path: %1").arg(offered);
       return false;
     }
   }

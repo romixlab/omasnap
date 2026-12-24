@@ -19,12 +19,20 @@ inline constexpr std::array<const char *, 2> kClipboardImageMimeTypes = {
     "image/bmp",
 };
 
+/** MIME types advertised after the image ones when a copy carries text. */
+inline constexpr std::array<const char *, 3> kClipboardTextMimeTypes = {
+    "text/plain;charset=utf-8",
+    "text/plain",
+    "UTF8_STRING",
+};
+
 /** Encodes a PNG payload as a standard BMP (`image/bmp`).
  *  Returns an empty array if `png` cannot be decoded or encoded. */
 [[nodiscard]] QByteArray encodePngAsBmp(const QByteArray &png);
 
 /** Manages lazy BMP conversion and non-blocking pipe transfers for a single
- *  Wayland image selection offering `image/png` and `image/bmp`. */
+ *  Wayland image selection offering `image/png`, `image/bmp`, and, when there
+ *  is any, UTF-8 text. */
 class ClipboardTransferQueue {
 public:
   struct ActiveTransfer {
@@ -34,7 +42,7 @@ public:
     std::chrono::steady_clock::time_point lastProgress{};
   };
 
-  explicit ClipboardTransferQueue(QByteArray png);
+  explicit ClipboardTransferQueue(QByteArray png, QByteArray text = {});
   ~ClipboardTransferQueue();
 
   ClipboardTransferQueue(const ClipboardTransferQueue &) = delete;
@@ -66,6 +74,7 @@ public:
   [[nodiscard]] bool hasActive() const { return !active_.empty(); }
   [[nodiscard]] bool hasBmpEncoded() const { return bmpEncoded_; }
   [[nodiscard]] int bmpEncodeCount() const { return bmpEncodeCount_; }
+  [[nodiscard]] bool hasText() const { return !text_.isEmpty(); }
   [[nodiscard]] const std::vector<ActiveTransfer> &active() const {
     return active_;
   }
@@ -87,6 +96,7 @@ private:
                                 std::chrono::steady_clock::time_point now);
 
   QByteArray png_;
+  QByteArray text_;
   QByteArray bmp_;
   bool bmpEncoded_ = false;
   int bmpEncodeCount_ = 0;
@@ -96,6 +106,8 @@ private:
 
 /** Serves PNG bytes read from standard input as `image/png` and lazily encoded
  *  `image/bmp` via `ext-data-control-v1`, forking into the background once the
- *  compositor acknowledges the selection.
+ *  compositor acknowledges the selection. The first `textBytes` bytes of the
+ *  input are UTF-8 text offered next to the image; they come through the pipe
+ *  because the arguments of a long-lived process are readable by everyone.
  *  Must be called early in `main()` before `QApplication` is constructed. */
-[[nodiscard]] int runWaylandClipboardServer();
+[[nodiscard]] int runWaylandClipboardServer(qsizetype textBytes = 0);

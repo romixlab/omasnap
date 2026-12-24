@@ -132,8 +132,14 @@ int main(int argc, char **argv) {
   // Handle the internal background clipboard helper before constructing
   // QApplication so it stays single-threaded (safe to fork after set_selection)
   // and avoids GUI/font/theme startup overhead.
-  if (argc == 2 && std::strcmp(argv[1], "--serve-clipboard") == 0)
-    return runWaylandClipboardServer();
+  // A second argument is the length of the text that precedes the PNG on stdin.
+  if ((argc == 2 || argc == 3) &&
+      std::strcmp(argv[1], "--serve-clipboard") == 0) {
+    bool valid = true;
+    const qsizetype textBytes =
+        argc == 3 ? QByteArray(argv[2]).toLongLong(&valid) : 0;
+    return valid ? runWaylandClipboardServer(textBytes) : 2;
+  }
 
   startupTimingMark("entered main");
   QCoreApplication::setApplicationName(QStringLiteral("omasnap"));

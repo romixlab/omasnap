@@ -481,7 +481,7 @@ region after changing the display layout.
 | `Ctrl+C` | Copy PNG only |
 | `Ctrl+S` | Save PNG only |
 | `Ctrl+Shift+S` | Save As: choose a PNG destination (`.png` is added when omitted; other formats are rejected) |
-| `Enter` | Copy and save (with a text layer selected: edit it) |
+| `Enter` | Copy and save; the copy also offers the path of the file as text, for terminals and editors (with a text layer selected: edit it) |
 | `Ctrl+P` / `P` | Keep the capture pinned on screen and close the editor |
 | `Esc` / `Super+W` | Dismiss the annotator; keep an originating pin in place with its edits and undo history |
 | Right-click | Return to Select; cancel active drawing |
@@ -587,6 +587,8 @@ an existing file copies that file's original path.
 The folder button follows the default `inode/directory` application. It asks
 that application to select the screenshot through `FileManager1.ShowItems` when
 supported, otherwise opens the containing folder with `xdg-open`.
+When the capture is also saved, the same copy offers its path as text, and the
+app that pastes takes whichever it supports.
 
 Hyprland placement uses runtime dispatches and
 requires no user window rules. The controls use the annotation toolbar’s vector
