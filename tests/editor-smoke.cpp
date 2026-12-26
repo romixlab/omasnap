@@ -26,6 +26,7 @@
 #include "stitch-smoke.hpp"
 #include "scroll-startup-smoke.hpp"
 #include "save-as-smoke.hpp"
+#include "notes-smoke.hpp"
 #include "stitch.hpp"
 #include "stroke-smoothing-smoke.hpp"
 #include "pin-lifecycle-smoke.hpp"
@@ -14383,6 +14384,12 @@ int main(int argc, char **argv) {
   if (!runClipboardSizeLimitSmoke(clipboardError)) {
     qWarning().noquote() << clipboardError;
     return 234;
+  }
+
+  QString notesError;
+  if (!runNotesSmoke(outputRoot, notesError)) {
+    qWarning().noquote() << notesError;
+    return 236;
   }
 
   QString transformError;

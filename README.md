@@ -458,6 +458,7 @@ region after changing the display layout.
 | `H` | Highlighter; Snap mode uses a mouse-following I-beam at the nearby text height, then locks the drag straight to that row. Press `H` again (or click the active toolbar button) for Normal freehand mode, where wheel or `Alt`+wheel changes thickness; Snap keeps detected-row height automatic and wheel sets only its off-text fallback |
 | `I` | Eyedropper in the color popover · sample the image as the custom color |
 | `C` | Numbered marker |
+| `N` | Numbered notes on or off: every layer drawn, except text and redactions, gets the next number and a field for a note (`Enter` keeps it, `Shift+Enter` starts a new line). The note stays beside its number in the editor, not in the picture; click either to edit it (double-click a counter) |
 | `R` | Rectangle; hover the shape button for rectangle, ellipse, and fill controls; `Alt`+wheel rounds corners |
 | `E` | Ellipse; shares the shape submenu and filled/hollow toggle |
 | `D` | Redact; press again to toggle randomized pixelation or solid redaction |
@@ -483,6 +484,8 @@ region after changing the display layout.
 | `Ctrl+Z` | Undo |
 | `Ctrl+Shift+Z`, `Ctrl+Y` | Redo |
 | `Ctrl+C` | Copy PNG only |
+| `Ctrl+Alt+C` | Like `Enter`, with the numbered notes listed below the picture |
+| `Ctrl+Shift+C` | Save, and copy the path and the notes as text, without the picture |
 | `Ctrl+S` | Save PNG only |
 | `Ctrl+Shift+S` | Save As: choose a PNG destination (`.png` is added when omitted; other formats are rejected) |
 | `Enter` | Copy and save (with a text layer selected: edit it) |

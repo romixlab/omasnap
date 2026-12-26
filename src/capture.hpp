@@ -119,6 +119,9 @@ struct Annotation {
   /// Pen post-stroke smoothing level (0--6); unused by other layer kinds.
   int smoothingLevel = 0;
   RedactionMosaic redactionMosaic{};
+  /// What was written to the number. A marker always has a number; any other
+  /// layer has one, shown as a badge beside it, when it was drawn with notes on.
+  QString note{};
 
   bool operator==(const Annotation &) const = default;
 };
@@ -130,6 +133,8 @@ struct Operation {
     CanvasBoundary,
     Annotate,
     Patch,
+    /// New words for a numbered layer, which keeps its place in the stack.
+    Note,
     Delete,
     Cut
   };
@@ -228,6 +233,24 @@ inline constexpr qreal kMinimumTextWrapWidth = 48.0;
  * redaction, which only ever replaces source pixels.
  */
 [[nodiscard]] QRectF annotationPaintedBounds(const Annotation &annotation);
+/** Whether a layer shows its number as a badge: a marker is its own number, and
+ *  a layer wholly outside `canvas` has nothing there to point at. */
+[[nodiscard]] bool annotationHasBadge(const Annotation &annotation,
+                                      const QRectF &canvas);
+/** The marker drawn for a layer's number: beside where the layer begins, and
+ *  whole inside `canvas`, so that a badge never grows the canvas. */
+[[nodiscard]] Annotation annotationBadge(const Annotation &annotation,
+                                         const QRectF &canvas);
+/** Numbers markers and badges from 1 without gaps, in the order they were
+ *  drawn. Markers alone, without any note, keep their numbers. Returns the
+ *  number the next one gets. */
+int renumberAnnotations(QVector<Annotation> &annotations);
+/** The written notes as lines of text ("2. make this wider"), by number. */
+[[nodiscard]] QString annotationNotesText(const QVector<Annotation> &annotations);
+/** A rendered capture with its written notes listed below it. Without notes it
+ *  is the image as it was. */
+[[nodiscard]] QImage appendNotes(const CaptureData &capture, const QImage &image,
+                                 const QVector<Annotation> &annotations);
 /**
  * Pixel-aligned annotation space selected by `boundaryMode`. Grow contains
  * every painted extent, Frame stops at the normal backdrop frame, and Image
@@ -377,7 +400,8 @@ void paintDefaultLayer(QPainter &painter, const QImage &redacted,
                        const QVector<Annotation> &annotations,
                        qreal arrowDisplayScale = 1.0,
                        const QRectF &sourceRect = {},
-                       const QPoint &sourceOrigin = {});
+                       const QPoint &sourceOrigin = {},
+                       const QRectF &canvas = {});
 // Logical image-frame dimensions, shared by the editor and native-pixel export.
 inline constexpr qreal kBackdropMargin = 64.0;
 inline constexpr qreal kCaptureImageRadius = 14.0;
