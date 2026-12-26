@@ -226,8 +226,9 @@ QRectF annotationPaintedBounds(const Annotation &annotation) {
   return bounds.adjusted(-extent, -extent, extent, extent);
 }
 
-bool annotationHasBadge(const Annotation &annotation) {
-  return annotation.number > 0 && annotation.kind != Annotation::Kind::Marker;
+bool annotationHasBadge(const Annotation &annotation, const QRectF &canvas) {
+  return annotation.number > 0 && annotation.kind != Annotation::Kind::Marker &&
+         annotationPaintedBounds(annotation).intersects(canvas);
 }
 
 Annotation annotationBadge(const Annotation &annotation, const QRectF &canvas) {
@@ -278,6 +279,16 @@ int renumberAnnotations(QVector<Annotation> &annotations) {
   for (Annotation &annotation : annotations) {
     if (annotation.kind == Annotation::Kind::Marker || annotation.number > 0)
       numbered.push_back(&annotation);
+  }
+  // Plain counters keep the numbers they were placed with.
+  if (std::ranges::none_of(numbered, [](const Annotation *annotation) {
+        return annotation->kind != Annotation::Kind::Marker ||
+               !annotation->note.isEmpty();
+      })) {
+    int highest = 0;
+    for (const Annotation *annotation : std::as_const(numbered))
+      highest = std::max(highest, annotation->number);
+    return highest + 1;
   }
   // Picking a layer up moves it to the end of the list; its id stays.
   std::ranges::stable_sort(numbered, {}, &Annotation::id);
@@ -1385,11 +1396,10 @@ void paintDefaultLayer(QPainter &painter, const QImage &redacted,
   passOver([](Annotation::Kind kind) { return kind == Annotation::Kind::Text; });
   passOver(
       [](Annotation::Kind kind) { return kind == Annotation::Kind::Marker; });
+  const QRectF badgeCanvas = canvas.isNull() ? logicalBounds : canvas;
   for (const Annotation &annotation : annotations) {
-    if (annotationHasBadge(annotation))
-      paintAnnotation(painter,
-                      annotationBadge(annotation,
-                                      canvas.isNull() ? logicalBounds : canvas),
+    if (annotationHasBadge(annotation, badgeCanvas))
+      paintAnnotation(painter, annotationBadge(annotation, badgeCanvas),
                       arrowDisplayScale);
   }
 }
@@ -1824,7 +1834,8 @@ QImage appendNotes(const CaptureData &capture, const QImage &image,
   measure.end();
   bottom += pad - 8.0;
 
-  QImage output(std::max(image.width(), qCeil(width * scale.width())),
+  const int minimumPixels = qCeil(minimumWidth * scale.width());
+  QImage output(std::max(image.width(), minimumPixels),
                 image.height() + qCeil(bottom * scale.height()),
                 QImage::Format_ARGB32_Premultiplied);
   output.fill(Qt::transparent);

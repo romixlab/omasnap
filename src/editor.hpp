@@ -686,7 +686,8 @@ private:
   void startSnapshotRender();
   void pinSnapshot();
   void commitOp(Operation op);
-  void commitAnnotate(Annotation annotation);
+  /// `drawn` layers get a number and a note field while notes are on.
+  void commitAnnotate(Annotation annotation, bool drawn = true);
   void commitPatch(const QVector<int> &indices);
   void commitDelete(const QVector<int> &indices);
   void commitCrop(const QRectF &crop);

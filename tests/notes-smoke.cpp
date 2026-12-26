@@ -6,6 +6,7 @@
 
 #include <QApplication>
 #include <QByteArray>
+#include <QCloseEvent>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -16,6 +17,7 @@
 #include <QScopeGuard>
 #include <QScreen>
 #include <QTemporaryDir>
+#include <QWindow>
 #include <QtTest/QTest>
 
 namespace {
@@ -72,6 +74,13 @@ QPoint badgePoint(const CaptureEditor &editor, int number) {
                                   .start)
                           .toPoint()
                     : QPoint();
+}
+
+/// The switch is written on a worker. An editor opened before that is done
+/// would still start with notes on.
+void switchNotesOff() {
+  setStateMarker(QStringLiteral("notes-on"), false);
+  finishSavingStateMarkers();
 }
 
 /// Three layers: an arrow and a rectangle with a note, an ellipse without.
@@ -176,6 +185,7 @@ bool checkNumbers(const QString &outputRoot, QString &error) {
   }
   QTest::keyClick(editor.noteEditorForTest(), Qt::Key_Return);
   QTest::keyClick(&editor, Qt::Key_N);
+  finishSavingStateMarkers();
   return true;
 }
 
@@ -239,15 +249,14 @@ bool checkHandling(QString &error) {
       editor.currentAnnotationsForTest().constFirst().id != bottom)
     return fail("Editing a note changed the order of the layers");
 
-  // A long note is shown whole at once, above its number, and the field stays
+  // A long note is shown whole at once, clear of its number, and the field stays
   // inside a window that shrinks.
   openNote(editor, 1);
   const int oneLine = editor.noteEditorForTest()->height();
-  const int below = editor.noteEditorForTest()->geometry().bottom();
   QTest::keyClicks(editor.noteEditorForTest(),
                    QString(QStringLiteral(" and longer")).repeated(6));
   const QRect grown = editor.noteEditorForTest()->geometry();
-  if (grown.height() <= oneLine || std::abs(grown.bottom() - below) > 1)
+  if (grown.height() <= oneLine || grown.contains(badgePoint(editor, 1)))
     return fail("A long note grew over its number");
   editor.resize(700, 500);
   QTest::qWait(20);
@@ -300,6 +309,7 @@ bool checkHandling(QString &error) {
               .count(QLatin1Char('\n')) != 59)
     return fail("Layers with notes were dropped from the log");
   QTest::keyClick(&editor, Qt::Key_N);
+  finishSavingStateMarkers();
   return true;
 }
 
@@ -347,6 +357,138 @@ bool checkRepaint(QString &error) {
     return false;
   }
   QTest::keyClick(&editor, Qt::Key_N);
+  finishSavingStateMarkers();
+  return true;
+}
+
+/// Notes off must leave markers as they were, and layers that are out of
+/// sight, upside down or copied must not get a note in the way.
+bool checkEdges(QString &error) {
+  const auto fail = [&](const char *what) {
+    error = QString::fromUtf8(what);
+    return false;
+  };
+  const auto open = [](CaptureEditor &editor) {
+    editor.resize(1100, 800);
+    editor.show();
+  };
+  const auto at = [](CaptureEditor &editor, const QPointF &point) {
+    return editor.annotationPointToWidgetForTest(point).toPoint();
+  };
+  {
+    CaptureEditor editor(notesCapture(), Mode::File);
+    open(editor);
+    QTest::keyClick(&editor, Qt::Key_C);
+    for (const int x : {200, 350, 500})
+      QTest::mouseClick(&editor, Qt::LeftButton, Qt::NoModifier,
+                        at(editor, {qreal(x), 300}));
+    QTest::mouseDClick(&editor, Qt::LeftButton, Qt::NoModifier,
+                       at(editor, {500, 300}));
+    if (editor.noteEditorForTest())
+      return fail("A marker asked for a note with notes off");
+    QTest::keyClick(&editor, Qt::Key_V);
+    QTest::mouseClick(&editor, Qt::LeftButton, Qt::NoModifier,
+                      at(editor, {200, 300}));
+    QTest::keyClick(&editor, Qt::Key_Delete);
+    if (numbered(editor, 1) || !numbered(editor, 2) || !numbered(editor, 3))
+      return fail("Markers were renumbered with notes off");
+  }
+  CaptureEditor editor(notesCapture(), Mode::File);
+  open(editor);
+  QTest::keyClick(&editor, Qt::Key_N);
+  const auto off = qScopeGuard(switchNotesOff);
+  // A line going up has its note below the tail, off the line.
+  QTest::keyClick(&editor, Qt::Key_L);
+  drag(editor, {120, 420}, {160, 220});
+  if (!write(editor, QStringLiteral("up")))
+    return fail("The line did not ask for a note");
+  const QRectF label = editor.noteLabelRectForTest(0);
+  if (label.isEmpty() || label.top() < at(editor, {120, 420}).y())
+    return fail("The note of a rising line covers it");
+
+  // Copies keep coming, and only the drawn layer asks for a note.
+  QTest::keyClick(&editor, Qt::Key_V);
+  QTest::mouseClick(&editor, Qt::LeftButton, Qt::NoModifier,
+                    at(editor, {140, 320}));
+  QTest::keyClick(&editor, Qt::Key_D, Qt::AltModifier);
+  QTest::keyClick(&editor, Qt::Key_D, Qt::AltModifier);
+  if (editor.noteEditorForTest() || editor.annotationCountForTest() != 3 ||
+      !numbered(editor, 3) || !numbered(editor, 3)->note.isEmpty())
+    return fail("Alt+D could not be repeated with notes on");
+
+  // Zoomed in until the number has left the view, its note is gone too.
+  for (int step = 0; step < 40; ++step)
+    QTest::keyClick(&editor, Qt::Key_Plus, Qt::ControlModifier);
+  if (!QRectF(editor.rect()).contains(at(editor, {120, 420})) &&
+      !editor.noteLabelRectForTest(0).isEmpty())
+    return fail("The note of a number out of view is shown");
+  if (QRectF(editor.rect()).contains(at(editor, {120, 420})))
+    return fail("Zooming did not move the number out of view");
+  QTest::keyClick(&editor, Qt::Key_0);
+
+  // Closing the window from outside ends the note and the editor at once.
+  QTest::mouseClick(&editor, Qt::LeftButton, Qt::NoModifier,
+                    editor.noteLabelRectForTest(0).center().toPoint());
+  if (!editor.noteEditorForTest())
+    return fail("The note did not open");
+  QTest::keyClicks(editor.noteEditorForTest(), QStringLiteral("!"));
+  QCloseEvent close;
+  QCoreApplication::sendEvent(editor.windowHandle(), &close);
+  if (!QTest::qWaitFor([&] { return !editor.isVisible(); }, 5000) ||
+      numbered(editor, 1)->note != QStringLiteral("up!"))
+    return fail("Closing the window with an open note did not close it");
+
+  // No number for a layer that the picture does not show.
+  Annotation outside;
+  outside.number = 1;
+  outside.start = {-90, -90};
+  outside.end = {-40, -40};
+  const CaptureData capture = notesCapture();
+  const auto render = [&](const QVector<Annotation> &layers) {
+    return renderCapture(capture, {0, 0, 800, 600}, layers,
+                         BackgroundStyle::None, false,
+                         CanvasBoundaryMode::Image);
+  };
+  if (render({outside}) != render({}))
+    return fail("A layer outside the picture left its number in it");
+  // At a fractional scale the list is as wide as the picture.
+  CaptureData scaled = notesCapture();
+  scaled.monitor.scale = 800.0 / 601.0;
+  scaled.previewSize = {601, 451};
+  outside.note = QStringLiteral("note");
+  for (int width = 430; width < 800; ++width) {
+    const QImage plain(width, 60, QImage::Format_RGB32);
+    if (appendNotes(scaled, plain, {outside}).width() != width)
+      return fail("Notes below the picture made it wider");
+  }
+  return true;
+}
+
+/// The keys that take the notes along take an open text draft along too.
+bool checkTextDraft(QString &error) {
+  for (const Qt::KeyboardModifier modifier :
+       {Qt::ShiftModifier, Qt::AltModifier}) {
+    CaptureEditor editor(notesCapture(), Mode::File);
+    editor.setProcessLauncherForTest(
+        [](const QString &, const QStringList &) { return true; });
+    editor.resize(1100, 800);
+    editor.show();
+    QTest::keyClick(&editor, Qt::Key_T);
+    QTest::mouseClick(&editor, Qt::LeftButton, Qt::NoModifier,
+                      editor.annotationPointToWidgetForTest({300, 300}).toPoint());
+    auto *draft = editor.findChild<QPlainTextEdit *>();
+    if (!draft || !draft->isVisible()) {
+      error = QStringLiteral("The text tool opened no draft");
+      return false;
+    }
+    QTest::keyClicks(draft, QStringLiteral("draft"));
+    QTest::keyClick(draft, Qt::Key_C, Qt::ControlModifier | modifier);
+    editor.waitForExport();
+    if (editor.annotationCountForTest() != 1 || editor.isVisible()) {
+      error = QStringLiteral("A text draft was left out of the output");
+      return false;
+    }
+  }
   return true;
 }
 
@@ -501,19 +643,17 @@ bool checkOutputs(const QString &outputRoot, QString &error) {
     if (output.below && !picture.save(outputRoot +
                                       QStringLiteral("-notes-below.png")))
       return false;
-    setStateMarker(QStringLiteral("notes-on"), false);
-    finishSavingStateMarkers();
+    switchNotesOff();
   }
-  return true;
+  const QTemporaryDir saved;
+  qputenv("OMASNAP_SCREENSHOT_DIR", QFile::encodeName(saved.path()));
+  return checkTextDraft(error);
 }
 } // namespace
 
 bool runNotesSmoke(const QString &outputRoot, QString &error) {
-  const auto off = qScopeGuard([] {
-    setStateMarker(QStringLiteral("notes-on"), false);
-    finishSavingStateMarkers();
-  });
+  const auto off = qScopeGuard(switchNotesOff);
   return checkSidecar(error) && checkNumbers(outputRoot, error) &&
-         checkHandling(error) && checkRepaint(error) && checkNotesBelow(outputRoot, error) &&
+         checkHandling(error) && checkEdges(error) && checkRepaint(error) && checkNotesBelow(outputRoot, error) &&
          checkOutputs(outputRoot, error);
 }

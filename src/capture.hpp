@@ -223,14 +223,17 @@ inline constexpr qreal kMinimumTextWrapWidth = 48.0;
  * redaction, which only ever replaces source pixels.
  */
 [[nodiscard]] QRectF annotationPaintedBounds(const Annotation &annotation);
-/** Whether a layer shows its number as a badge (a marker is its own number). */
-[[nodiscard]] bool annotationHasBadge(const Annotation &annotation);
+/** Whether a layer shows its number as a badge: a marker is its own number, and
+ *  a layer wholly outside `canvas` has nothing there to point at. */
+[[nodiscard]] bool annotationHasBadge(const Annotation &annotation,
+                                      const QRectF &canvas);
 /** The marker drawn for a layer's number: beside where the layer begins, and
  *  whole inside `canvas`, so that a badge never grows the canvas. */
 [[nodiscard]] Annotation annotationBadge(const Annotation &annotation,
                                          const QRectF &canvas);
 /** Numbers markers and badges from 1 without gaps, in the order they were
- *  drawn. Returns the number the next one gets. */
+ *  drawn. Markers alone, without any note, keep their numbers. Returns the
+ *  number the next one gets. */
 int renumberAnnotations(QVector<Annotation> &annotations);
 /** The written notes as lines of text ("2. make this wider"), by number. */
 [[nodiscard]] QString annotationNotesText(const QVector<Annotation> &annotations);
