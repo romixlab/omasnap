@@ -1177,11 +1177,11 @@ bool CaptureEditor::eventFilter(QObject *watched, QEvent *event) {
       const bool enter =
           key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter;
       const bool output =
-          (enter && key->modifiers().testFlag(Qt::ControlModifier)) ||
           key->matches(QKeySequence::Save) ||
           key->matches(QKeySequence::SaveAs) ||
           (key->key() == Qt::Key_C &&
-           key->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier)) ||
+           (key->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier) ||
+            key->modifiers() == (Qt::ControlModifier | Qt::AltModifier))) ||
           (key->key() == Qt::Key_P && key->modifiers() == Qt::ControlModifier) ||
           (key->key() == Qt::Key_W && key->modifiers() == Qt::MetaModifier);
       // In a field nothing was typed in, undo means the layer just drawn and
@@ -2822,7 +2822,7 @@ CaptureEditor::toolbarButtons(QVector<qreal> *groupDividers,
       QStringLiteral("Save, copy path and notes · Ctrl+Shift+C"));
   add(kToolbarButtonWidth + 4, QStringLiteral("both"), {}, QStringLiteral("Copy and save · Enter"));
   add(kToolbarButtonWidth, QStringLiteral("both-notes"), {},
-      QStringLiteral("Copy and save with the notes in the picture · Ctrl+Enter"));
+      QStringLiteral("Copy and save with the notes in the picture · Ctrl+Alt+C"));
   add(kToolbarButtonWidth, QStringLiteral("save"), {}, QStringLiteral("Save only · Ctrl+S"));
   add(kToolbarButtonWidth, QStringLiteral("close"), {}, QStringLiteral("Close · Esc"));
 
@@ -4984,9 +4984,8 @@ void CaptureEditor::keyPressEvent(QKeyEvent *event) {
   } else if (event->matches(QKeySequence::Save)) {
     finish(OutputMode::Save);
     return;
-  } else if ((event->key() == Qt::Key_Return ||
-              event->key() == Qt::Key_Enter) &&
-             event->modifiers().testFlag(Qt::ControlModifier)) {
+  } else if (event->key() == Qt::Key_C &&
+             event->modifiers() == (Qt::ControlModifier | Qt::AltModifier)) {
     finish(OutputMode::Noted);
     return;
   } else if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
@@ -7771,8 +7770,8 @@ QVector<QPair<QString, QString>> editorHotkeyEntries() {
           {QStringLiteral("Ctrl+Z"), QStringLiteral("Undo")},
           {QStringLiteral("Ctrl+Shift+Z"), QStringLiteral("Redo")},
           {QStringLiteral("Enter"), QStringLiteral("Copy + save")},
-          {QStringLiteral("Ctrl+Enter"), QStringLiteral("Same, notes in picture")},
           {QStringLiteral("Ctrl+C"), QStringLiteral("Copy only")},
+          {QStringLiteral("Ctrl+Alt+C"), QStringLiteral("Copy + save, notes in picture")},
           {QStringLiteral("Ctrl+S"), QStringLiteral("Save only")},
           {QStringLiteral("Ctrl+Shift+S"), QStringLiteral("Save As…")},
           {QStringLiteral("Esc"), QStringLiteral("Close")}};

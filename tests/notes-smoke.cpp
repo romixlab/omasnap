@@ -453,7 +453,8 @@ bool checkOutputs(const QString &outputRoot, QString &error) {
   };
   for (const Case &output :
        {Case{Qt::Key_Return, Qt::NoModifier, true, false},
-        Case{Qt::Key_Return, Qt::ControlModifier, true, true},
+        Case{Qt::Key_Return, Qt::ControlModifier, true, false},
+        Case{Qt::Key_C, Qt::ControlModifier | Qt::AltModifier, true, true},
         Case{Qt::Key_C, Qt::ControlModifier | Qt::ShiftModifier, false,
              false}}) {
     const QTemporaryDir saved;
@@ -468,7 +469,7 @@ bool checkOutputs(const QString &outputRoot, QString &error) {
     QPlainTextEdit *field = editor.noteEditorForTest();
     QTest::keyClicks(field, QStringLiteral("why"));
     QTest::keyClick(field, output.key, output.modifiers);
-    if (output.modifiers == Qt::NoModifier)
+    if (output.key == Qt::Key_Return)
       QTest::keyClick(&editor, output.key, output.modifiers);
     editor.waitForExport();
     const QStringList files =
