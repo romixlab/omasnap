@@ -4566,7 +4566,7 @@ void CaptureEditor::finish(OutputMode mode) {
       QString text = result.saved;
       if (const QString notes = annotationNotesText(annotations);
           save && !notes.isEmpty())
-        text += QLatin1Char('\n') + notes;
+        text += QStringLiteral("\nNotes on the picture:\n") + notes;
       if (!(mode == OutputMode::Text
                 ? copyTextToClipboard(text, error)
                 : copyPngFileToClipboard(copied, error, text))) {

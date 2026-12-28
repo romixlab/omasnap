@@ -619,7 +619,8 @@ bool checkOutputs(const QString &outputRoot, QString &error) {
     const QByteArray expected =
         files.size() == 1
             ? (saved.filePath(files.first()) +
-               QStringLiteral("\n1. make this wider\n2. remove this\n3. why"))
+               QStringLiteral("\nNotes on the picture:\n1. make this wider\n"
+                              "2. remove this\n3. why"))
                   .toUtf8()
             : QByteArray();
     const QByteArray text =
