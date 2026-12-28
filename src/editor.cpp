@@ -4612,7 +4612,7 @@ void CaptureEditor::finish(OutputMode mode) {
         QString text = result.saved;
         if (const QString notes = annotationNotesText(annotations);
             !notes.isEmpty())
-          text += QLatin1Char('\n') + notes;
+          text += QStringLiteral("\nNotes on the picture:\n") + notes;
         if (!copyTextToClipboard(text, error)) {
           QFile::remove(result.saved);
           result.saved.clear();
